@@ -114,13 +114,13 @@ To deploy a dedicated Prometheus instance for the VHAPE Recommender, see [VHAPE 
 
 If the `VhapePolicy` annotation on the VPA object changes after the estimators have been created, the existing estimators are recreated using the new policy configuration.
 
-Because estimators retain container usage history, recreating them causes that history to be lost.
+Because estimators retain container usage history, recreating them causes that history to be lost. With `--storage=prometheus`, the new estimators read the usage history of the workload from Prometheus again, so the new policy is applied to the same history.
 
 ### Using Prometheus as a data source
 
 By default, the recommender keeps usage samples only in memory and reads usage from metrics-server. With Prometheus, or a compatible server such as VictoriaMetrics, it can:
 
-- recover the usage history after a restart (`--storage=prometheus`);
+- recover the usage history after a restart, after a policy change, and for workloads that were already running when their VPA was created (`--storage=prometheus`);
 - read the usage of each cycle over a 1-minute window, instead of the ~15 seconds of metrics-server (`--metrics-source=prometheus`).
 
 #### What Prometheus needs

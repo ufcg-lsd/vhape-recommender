@@ -354,7 +354,9 @@ func run(ctx context.Context, healthCheck *metrics.HealthCheck, commonFlag *comm
 
 	// With Prometheus storage, the history is read once and shared by the
 	// cluster state and the VHAPE estimators.
+	// Estimators created later read the history of their own workload.
 	var clusterHistory map[model.PodID]*history.PodHistory
+	var workloadHistoryProvider history.NamespaceHistoryProvider
 	if !useCheckpoints {
 		historyConfig := prometheusConfig()
 		historyConfig.Namespace = commonFlag.VpaObjectNamespace
@@ -366,6 +368,7 @@ func run(ctx context.Context, healthCheck *metrics.HealthCheck, commonFlag *comm
 		if clusterHistory, err = provider.GetClusterHistory(); err != nil {
 			klog.ErrorS(err, "Cannot get cluster history")
 		}
+		workloadHistoryProvider, _ = provider.(history.NamespaceHistoryProvider)
 	}
 
 	recommender := routines.RecommenderFactory{
@@ -383,6 +386,7 @@ func run(ctx context.Context, healthCheck *metrics.HealthCheck, commonFlag *comm
 			vhapePolicyLister,
 			metricsClient,
 			clusterHistory,
+			workloadHistoryProvider,
 		),
 		RecommendationFormat: logic.RecommendationFormat{
 			HumanizeMemory:     *humanizeMemory,

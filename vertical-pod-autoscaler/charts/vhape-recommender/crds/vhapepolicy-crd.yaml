@@ -22,9 +22,6 @@ spec:
           properties:
             spec:
               type: object
-              x-kubernetes-validations:
-                - rule: "self == oldSelf"
-                  message: "VhapePolicy spec is immutable; create a new policy and update the VPA annotation"
               required:
                 - manageHpa
                 - resources
@@ -47,6 +44,9 @@ spec:
                           properties:
                             percentile-hysteresis:
                               type: object
+                              x-kubernetes-validations:
+                                - rule: duration(self.minimumCoverageWindow) < duration(self.slidingWindow)
+                                  message: minimumCoverageWindow must be less than slidingWindow
                               required:
                                 - percentile
                                 - headroom
@@ -99,6 +99,9 @@ spec:
                           properties:
                             percentile-hysteresis:
                               type: object
+                              x-kubernetes-validations:
+                                - rule: duration(self.minimumCoverageWindow) < duration(self.slidingWindow)
+                                  message: minimumCoverageWindow must be less than slidingWindow
                               required:
                                 - percentile
                                 - headroom

@@ -77,7 +77,7 @@ func (m *mockClusterStateFeeder) LoadPods() {}
 
 func (m *mockClusterStateFeeder) LoadRealTimeMetrics(context.Context) {}
 
-func TestRunOnceReleasesHistoryOnlyAfterTheFirstCycle(t *testing.T) {
+func TestRunOnceReleasesHistoryAfterEveryCycle(t *testing.T) {
 	podRecommender := &mockPodResourceRecommender{}
 	r := &recommender{
 		clusterState:           model.NewClusterState(time.Minute),
@@ -88,7 +88,7 @@ func TestRunOnceReleasesHistoryOnlyAfterTheFirstCycle(t *testing.T) {
 	r.RunOnce()
 	r.RunOnce()
 
-	assert.Equal(t, 1, podRecommender.historyReleases)
+	assert.Equal(t, 2, podRecommender.historyReleases)
 }
 
 // TestProcessUpdateVPAsConcurrency tests processVPAUpdate for race conditions when run concurrently

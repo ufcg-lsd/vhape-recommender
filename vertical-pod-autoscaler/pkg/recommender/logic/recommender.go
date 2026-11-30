@@ -32,9 +32,10 @@ type PodResourceRecommender interface {
 
 	Free(vpaID model.VpaID)
 
-	// ReleaseHistory drops the usage history read at startup. It is called once,
-	// after the first recommendation cycle, which creates and seeds the
-	// estimators of every VPA.
+	// ReleaseHistory drops the usage history held for the recommendation cycle
+	// that just ended. It is called after every cycle. The first one drops the
+	// usage read at startup, since that cycle creates and seeds the estimators of
+	// every VPA, and every one drops the namespace histories read in the cycle.
 	ReleaseHistory()
 }
 
@@ -63,6 +64,9 @@ type ResourceEstimators struct {
 	CPU       resourceEstimator
 	Memory    resourceEstimator
 	policyUID types.UID
+	// policyGeneration is the generation of the policy spec the estimators
+	// were built from, so that an edit to the spec recreates them.
+	policyGeneration int64
 }
 
 // resourceEstimator groups a resource's heuristic with the scaling rules that
@@ -91,24 +95,43 @@ type podResourceRecommender struct {
 	// startupHistory holds the usage read from Prometheus at startup, when the
 	// recommender runs with --storage=prometheus. It seeds estimators when they
 	// are created and is released after the first recommendation cycle.
-	historyMu      sync.RWMutex
-	startupHistory map[model.PodID]*history.PodHistory
+	//
+	// Estimators created after that, for a new VPA or for a VPA that moved to
+	// another policy, read the history of their workload from historyProvider.
+	historyMu       sync.RWMutex
+	startupHistory  map[model.PodID]*history.PodHistory
+	historyReleased bool
+	historyProvider history.NamespaceHistoryProvider
+
+	// namespaceHistories holds the history of each namespace read in the
+	// current cycle, so that VPAs of the same namespace created in the same
+	// cycle read it only once. It is dropped by ReleaseHistory.
+	namespaceHistories map[string]*namespaceHistory
+}
+
+// namespaceHistory is the history of a namespace, read at most once per cycle.
+type namespaceHistory struct {
+	once         sync.Once
+	podHistories map[model.PodID]*history.PodHistory
 }
 
 // CreatePodResourceRecommender returns the primary recommender.
-// startupHistory may be nil, in which case estimators start without history.
+// startupHistory and historyProvider may be nil, in which case estimators
+// start without history.
 func CreatePodResourceRecommender(
 	config PodRecommendationLimits,
 	policyLister vhape_listers.VhapePolicyLister,
 	metricsClient input_metrics.MetricsClient,
 	startupHistory map[model.PodID]*history.PodHistory,
+	historyProvider history.NamespaceHistoryProvider,
 ) PodResourceRecommender {
 	return &podResourceRecommender{
-		config:         config,
-		policyLister:   policyLister,
-		metricsClient:  metricsClient,
-		estimators:     make(map[model.VpaID]*ResourceEstimators),
-		startupHistory: startupHistory,
+		config:          config,
+		policyLister:    policyLister,
+		metricsClient:   metricsClient,
+		estimators:      make(map[model.VpaID]*ResourceEstimators),
+		startupHistory:  startupHistory,
+		historyProvider: historyProvider,
 	}
 }
 
@@ -138,7 +161,7 @@ func (r *podResourceRecommender) GetRecommendedPodResources(
 	}
 
 	if created {
-		r.loadStartupHistory(vpa, matchingPods, containerStates, resourceEstimators)
+		r.loadHistory(vpa, matchingPods, containerStates, resourceEstimators)
 	}
 
 	usage, err := r.collectCurrentUsage(matchingPods)
@@ -172,24 +195,34 @@ func (r *podResourceRecommender) GetRecommendedPodResources(
 	return recommendations, nil
 }
 
-// loadStartupHistory seeds newly created estimators with the usage read at
-// startup, so they do not wait for a full coverage window again after a restart.
+// loadHistory seeds newly created estimators with usage history, so they do
+// not wait for a full coverage window again after a restart, a policy change
+// or the creation of a VPA for a workload that was already running.
+//
+// The history comes from the usage read at startup while it is held, and from
+// a query for the workload of the VPA afterwards.
 //
 // A pod belongs to the VPA when it is one of its live pods or when its last
 // known labels match the VPA selector. The labels cover pods that no longer
 // exist, such as replicas replaced by a rollout. The live pods cover pods
 // whose labels Prometheus does not know, which is common, since the pod labels
 // metric usually exists only for pods that Prometheus scrapes.
-func (r *podResourceRecommender) loadStartupHistory(
+func (r *podResourceRecommender) loadHistory(
 	vpa *model.Vpa,
 	matchingPods []model.PodID,
 	containerStates model.ContainerNameToAggregateStateMap,
 	est *ResourceEstimators,
 ) {
+	// The startup history is never written to, so it is safe to read it after
+	// the lock is released.
 	r.historyMu.RLock()
-	defer r.historyMu.RUnlock()
+	podHistories, released := r.startupHistory, r.historyReleased
+	r.historyMu.RUnlock()
 
-	if len(r.startupHistory) == 0 {
+	if released {
+		podHistories = r.fetchWorkloadHistory(vpa)
+	}
+	if len(podHistories) == 0 {
 		return
 	}
 
@@ -201,7 +234,7 @@ func (r *podResourceRecommender) loadStartupHistory(
 	cpuSamples := make(map[string][]estimators.TimedSample)
 	memorySamples := make(map[string][]estimators.TimedSample)
 	pods := 0
-	for podID, podHistory := range r.startupHistory {
+	for podID, podHistory := range podHistories {
 		// Pods that no longer run are matched by their last known labels or by
 		// the controllers that owned them.
 		_, isLive := livePods[podID]
@@ -243,6 +276,43 @@ func (r *podResourceRecommender) loadStartupHistory(
 	)
 }
 
+// fetchWorkloadHistory reads the usage history of the namespace of a VPA. The
+// pods that belong to the VPA are picked by loadHistory, by their owners.
+//
+// Each namespace is read at most once per cycle, and VPAs of the same namespace
+// share the result, even when it failed. It returns nil when there is no
+// history provider or the history cannot be read, in which case the estimators
+// start without history.
+func (r *podResourceRecommender) fetchWorkloadHistory(vpa *model.Vpa) map[model.PodID]*history.PodHistory {
+	if r.historyProvider == nil {
+		return nil
+	}
+
+	r.historyMu.Lock()
+	if r.namespaceHistories == nil {
+		r.namespaceHistories = make(map[string]*namespaceHistory)
+	}
+	entry, found := r.namespaceHistories[vpa.ID.Namespace]
+	if !found {
+		entry = &namespaceHistory{}
+		r.namespaceHistories[vpa.ID.Namespace] = entry
+	}
+	r.historyMu.Unlock()
+
+	entry.once.Do(func() {
+		podHistories, err := r.historyProvider.GetNamespaceHistory(vpa.ID.Namespace)
+		if err != nil {
+			klog.ErrorS(err,
+				"Cannot read usage history; estimators start without it",
+				"namespace", vpa.ID.Namespace,
+			)
+			return
+		}
+		entry.podHistories = podHistories
+	})
+	return entry.podHistories
+}
+
 // isOwnedBy reports whether the VPA target is one of the controllers that own a pod.
 func isOwnedBy(owners []history.PodOwner, targetRef *autoscaling.CrossVersionObjectReference) bool {
 	if targetRef == nil {
@@ -255,7 +325,8 @@ func isOwnedBy(owners []history.PodOwner, targetRef *autoscaling.CrossVersionObj
 
 // getOrCreateEstimators returns the estimators associated with a VPA, and
 // whether they were just created.
-// The estimators are recreated when the VPA annotation points to another policy.
+// The estimators are recreated when the VPA annotation points to another
+// policy, or when the spec of its policy is edited.
 //
 // The heuristics configured in the policy are resolved here, so their parameters
 // are decoded only when estimators are actually created and not on every
@@ -268,7 +339,7 @@ func (r *podResourceRecommender) getOrCreateEstimators(
 	defer r.mu.Unlock()
 
 	cached, isCached := r.estimators[vpa.ID]
-	if isCached && cached.policyUID == policy.UID {
+	if isCached && cached.policyUID == policy.UID && cached.policyGeneration == policy.Generation {
 		klog.V(4).InfoS(
 			"Cached estimators found",
 			"vpa", klog.KRef(vpa.ID.Namespace, vpa.ID.VpaName),
@@ -307,8 +378,10 @@ func (r *podResourceRecommender) getOrCreateEstimators(
 			"VPA policy changed; estimators discarded",
 			"vpa", klog.KRef(vpa.ID.Namespace, vpa.ID.VpaName),
 			"oldPolicyUID", cached.policyUID,
+			"oldPolicyGeneration", cached.policyGeneration,
 			"newPolicy", klog.KObj(policy),
 			"newPolicyUID", policy.UID,
+			"newPolicyGeneration", policy.Generation,
 		)
 	}
 
@@ -321,7 +394,8 @@ func (r *podResourceRecommender) getOrCreateEstimators(
 			estimator:    memoryHeuristic.NewEstimator(model.ResourceMemory),
 			scalingRules: memoryRules,
 		},
-		policyUID: policy.UID,
+		policyUID:        policy.UID,
+		policyGeneration: policy.Generation,
 	}
 
 	klog.V(4).InfoS(
@@ -489,13 +563,16 @@ func (r *podResourceRecommender) ReleaseHistory() {
 	r.historyMu.Lock()
 	defer r.historyMu.Unlock()
 
-	if r.startupHistory == nil {
+	r.namespaceHistories = nil
+
+	if r.historyReleased {
 		return
 	}
 
 	r.startupHistory = nil
+	r.historyReleased = true
 
-	klog.V(3).InfoS("Usage history released")
+	klog.V(3).InfoS("Usage history read at startup released")
 }
 
 // FilterControlledResources returns estimations from 'estimation' only for resources present in 'controlledResources'.
