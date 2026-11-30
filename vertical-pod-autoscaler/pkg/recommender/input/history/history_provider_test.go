@@ -221,6 +221,40 @@ func TestGetCPUSamples(t *testing.T) {
 	assert.Equal(t, histories, map[model.PodID]*PodHistory{podID: podHistory})
 }
 
+// The history read for a VPA is restricted to its namespace, and does not read
+// the pod labels of the whole cluster.
+func TestGetNamespaceHistory(t *testing.T) {
+	const (
+		namespaceCPUQuery    = "max by (namespace, pod_name, name) (rate(container_cpu_usage_seconds_total{job=\"kubernetes-cadvisor\", pod_name=~\".+\", name!=\"POD\", name!=\"\", namespace=\"shop\"}[30s]))"
+		namespaceMemoryQuery = "max by (namespace, pod_name, name) (container_memory_working_set_bytes{job=\"kubernetes-cadvisor\", pod_name=~\".+\", name!=\"POD\", name!=\"\", namespace=\"shop\"})"
+	)
+	mockClient := mockPrometheusAPI{}
+	historyProvider := prometheusHistoryProvider{
+		config:           getDefaultPrometheusHistoryProviderConfigForTest(),
+		prometheusClient: &mockClient,
+	}
+	mockClient.On("QueryRange", mock.Anything, namespaceCPUQuery, mock.AnythingOfType("v1.Range")).Return().Return(
+		prommodel.Matrix{{
+			Metric: map[prommodel.LabelName]prommodel.LabelValue{
+				"namespace": "shop",
+				"pod_name":  "web.api-7d4b9c-abcde",
+				"name":      "app",
+			},
+			Values: []prommodel.SamplePair{{Timestamp: prommodel.TimeFromUnix(1), Value: 5.5}},
+		}},
+		nil)
+	mockClient.On("QueryRange", mock.Anything, namespaceMemoryQuery, mock.AnythingOfType("v1.Range")).Return().Return(prommodel.Matrix{}, nil)
+
+	histories, err := historyProvider.GetNamespaceHistory("shop")
+
+	assert.Nil(t, err)
+	assert.Contains(t, histories, model.PodID{Namespace: "shop", PodName: "web.api-7d4b9c-abcde"})
+	mockClient.AssertNotCalled(t, "Query", mock.Anything, labelsQuery, mock.Anything)
+	// The provider itself keeps reading the whole cluster.
+	assert.Empty(t, historyProvider.config.Namespace)
+	assert.NotEmpty(t, historyProvider.config.PodLabelsMetricName)
+}
+
 func TestGetMemorySamples(t *testing.T) {
 	mockClient := mockPrometheusAPI{}
 	historyProvider := prometheusHistoryProvider{

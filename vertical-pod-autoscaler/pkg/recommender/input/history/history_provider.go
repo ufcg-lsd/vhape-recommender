@@ -139,6 +139,13 @@ type HistoryProvider interface {
 	GetClusterHistory() (map[model.PodID]*PodHistory, error)
 }
 
+// NamespaceHistoryProvider gives the history of the pods of a single
+// namespace, so that it can be read on demand, without reading the whole
+// cluster again. The caller matches the pods to its VPA by their owners.
+type NamespaceHistoryProvider interface {
+	GetNamespaceHistory(namespace string) (map[model.PodID]*PodHistory, error)
+}
+
 // FetchedHistory is a HistoryProvider for a cluster history that was already
 // read, so that it can be shared without querying Prometheus again.
 type FetchedHistory map[model.PodID]*PodHistory
@@ -484,6 +491,17 @@ func (p *prometheusHistoryProvider) GetClusterHistory() (map[model.PodID]*PodHis
 	}
 
 	return res, nil
+}
+
+// GetNamespaceHistory reads the history of the pods of a namespace for a
+// single VPA, the same way GetClusterHistory does for the cluster.
+func (p *prometheusHistoryProvider) GetNamespaceHistory(namespace string) (map[model.PodID]*PodHistory, error) {
+	scoped := *p
+	scoped.config.Namespace = namespace
+	// The pod labels metric cannot be restricted to a namespace, so it is not
+	// read. The pods of the VPA are matched by their owners instead.
+	scoped.config.PodLabelsMetricName = ""
+	return scoped.GetClusterHistory()
 }
 
 // ownerKey identifies a controller in a namespace.
