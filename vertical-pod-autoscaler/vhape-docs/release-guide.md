@@ -56,7 +56,7 @@ appVersion: "1.1.0"
 
 Make sure `values.yaml` points to the intended image version. If `values.yaml` leaves `image.tag` empty, the chart uses `appVersion` as the image tag.
 
-Do not change the spec of a default policy while keeping its existing name. `VhapePolicy.spec` is immutable, so upgrades of installations that already contain that policy would fail.
+Changing the spec of a default policy while keeping its name is allowed, but it recreates the estimators of every VPA that uses it on upgrade. Without `--storage=prometheus`, those VPAs lose their usage history.
 
 ### Step 2. Package the chart
 

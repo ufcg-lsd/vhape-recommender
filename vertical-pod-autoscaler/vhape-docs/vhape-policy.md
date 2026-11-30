@@ -35,7 +35,7 @@ spec:
           minimumCoverageWindow: 30m
 ```
 
-`VhapePolicy.spec` is immutable. After a policy is created, its CPU and memory heuristics, parameters, and scaling rules cannot be edited in place. To change policy behavior, create another `VhapePolicy`.
+`VhapePolicy.spec` can be edited in place, but the policy name cannot, as with any Kubernetes object. An edit recreates the estimators of every VPA that uses the policy, so all of them change their recommendations in the same cycle. With `--storage=prometheus`, the new estimators read the usage history from Prometheus again. Without it, they start empty and fall back to the current requests until they cover the minimum coverage window. To move workloads gradually, create another `VhapePolicy` and point them to it instead.
 
 
 ## Resource heuristics
@@ -115,7 +115,7 @@ percentile-hysteresis:
 
 The estimator requires samples to span at least `minimumCoverageWindow` before producing a percentile-based recommendation. This is an absolute duration and is independent of the size of `slidingWindow`.
 
-For example, with `minimumCoverageWindow: 30m`, the time between the oldest and newest eligible samples must be at least 30 minutes. The configuration is rejected when `minimumCoverageWindow` is equal to or greater than `slidingWindow`.
+For example, with `minimumCoverageWindow: 30m`, the time between the oldest and newest eligible samples must be at least 30 minutes. The API server rejects a policy whose `minimumCoverageWindow` is equal to or greater than `slidingWindow`, or whose windows are not valid durations.
 
 If there is not enough coverage, the estimator falls back to:
 

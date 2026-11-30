@@ -64,6 +64,9 @@ type ResourceEstimators struct {
 	CPU       resourceEstimator
 	Memory    resourceEstimator
 	policyUID types.UID
+	// policyGeneration is the generation of the policy spec the estimators
+	// were built from, so that an edit to the spec recreates them.
+	policyGeneration int64
 }
 
 // resourceEstimator groups a resource's heuristic with the scaling rules that
@@ -322,7 +325,8 @@ func isOwnedBy(owners []history.PodOwner, targetRef *autoscaling.CrossVersionObj
 
 // getOrCreateEstimators returns the estimators associated with a VPA, and
 // whether they were just created.
-// The estimators are recreated when the VPA annotation points to another policy.
+// The estimators are recreated when the VPA annotation points to another
+// policy, or when the spec of its policy is edited.
 //
 // The heuristics configured in the policy are resolved here, so their parameters
 // are decoded only when estimators are actually created and not on every
@@ -335,7 +339,7 @@ func (r *podResourceRecommender) getOrCreateEstimators(
 	defer r.mu.Unlock()
 
 	cached, isCached := r.estimators[vpa.ID]
-	if isCached && cached.policyUID == policy.UID {
+	if isCached && cached.policyUID == policy.UID && cached.policyGeneration == policy.Generation {
 		klog.V(4).InfoS(
 			"Cached estimators found",
 			"vpa", klog.KRef(vpa.ID.Namespace, vpa.ID.VpaName),
@@ -374,8 +378,10 @@ func (r *podResourceRecommender) getOrCreateEstimators(
 			"VPA policy changed; estimators discarded",
 			"vpa", klog.KRef(vpa.ID.Namespace, vpa.ID.VpaName),
 			"oldPolicyUID", cached.policyUID,
+			"oldPolicyGeneration", cached.policyGeneration,
 			"newPolicy", klog.KObj(policy),
 			"newPolicyUID", policy.UID,
+			"newPolicyGeneration", policy.Generation,
 		)
 	}
 
@@ -388,7 +394,8 @@ func (r *podResourceRecommender) getOrCreateEstimators(
 			estimator:    memoryHeuristic.NewEstimator(model.ResourceMemory),
 			scalingRules: memoryRules,
 		},
-		policyUID: policy.UID,
+		policyUID:        policy.UID,
+		policyGeneration: policy.Generation,
 	}
 
 	klog.V(4).InfoS(

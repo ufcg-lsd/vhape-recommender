@@ -337,6 +337,31 @@ func TestGetOrCreateEstimatorsRecreatesWhenPolicyChanges(t *testing.T) {
 	assert.Same(t, second, r.estimators[vpa.ID])
 }
 
+// An edit to the policy spec keeps its UID and bumps its generation, and
+// recreates the estimators.
+func TestGetOrCreateEstimatorsRecreatesWhenPolicySpecIsEdited(t *testing.T) {
+	vpa := newTestVPA("default", "my-vpa", "policy-a")
+	r := &podResourceRecommender{estimators: make(map[model.VpaID]*ResourceEstimators)}
+	policy := newTestPolicyObject("policy-a", newTestPolicySpec())
+	policy.Generation = 1
+
+	first, _, firstErr := r.getOrCreateEstimators(vpa, policy)
+	edited := policy.DeepCopy()
+	edited.Generation = 2
+	edited.Spec.Resources.CPU = newPercentileHysteresisHeuristic(0.5, 0.1, "1h")
+	second, created, secondErr := r.getOrCreateEstimators(vpa, edited)
+	cached, cachedCreated, cachedErr := r.getOrCreateEstimators(vpa, edited)
+
+	assert.NoError(t, firstErr)
+	assert.NoError(t, secondErr)
+	assert.NoError(t, cachedErr)
+	assert.NotSame(t, first, second)
+	assert.True(t, created)
+	assert.Equal(t, int64(2), second.policyGeneration)
+	assert.Same(t, second, cached)
+	assert.False(t, cachedCreated)
+}
+
 func TestGetOrCreateEstimatorsSeparatesByVPA(t *testing.T) {
 	policy := newTestPolicyObject("policy-a", newTestPolicySpec())
 	vpaA := newTestVPA("default", "vpa-a", "policy-a")
