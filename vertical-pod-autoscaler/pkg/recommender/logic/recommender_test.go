@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/stretchr/testify/assert"
+	autoscaling "k8s.io/api/autoscaling/v1"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -19,6 +20,7 @@ import (
 	vpa_types "k8s.io/autoscaler/vertical-pod-autoscaler/pkg/apis/autoscaling.k8s.io/v1"
 	vhape_types "k8s.io/autoscaler/vertical-pod-autoscaler/pkg/apis/autoscaling.vhape.io/v1alpha1"
 	vhape_listers "k8s.io/autoscaler/vertical-pod-autoscaler/pkg/client/listers/autoscaling.vhape.io/v1alpha1"
+	"k8s.io/autoscaler/vertical-pod-autoscaler/pkg/recommender/input/history"
 	input_metrics "k8s.io/autoscaler/vertical-pod-autoscaler/pkg/recommender/input/metrics"
 	"k8s.io/autoscaler/vertical-pod-autoscaler/pkg/recommender/logic/estimators"
 	"k8s.io/autoscaler/vertical-pod-autoscaler/pkg/recommender/logic/recommendation"
@@ -38,6 +40,7 @@ func (m *mockMetricsClient) GetContainersMetrics(_ context.Context) ([]*input_me
 type mockResourceEstimator struct {
 	recommendations map[string]recommendation.SingleResourceRecommendation
 	feedCalls       map[string][][]model.ResourceAmount
+	historyCalls    map[string][]estimators.TimedSample
 	recommendCalls  map[string]int
 }
 
@@ -47,6 +50,13 @@ func (m *mockResourceEstimator) FeedSamples(containerName string, samples []mode
 	}
 	copied := append([]model.ResourceAmount(nil), samples...)
 	m.feedCalls[containerName] = append(m.feedCalls[containerName], copied)
+}
+
+func (m *mockResourceEstimator) LoadHistory(containerName string, samples []estimators.TimedSample) {
+	if m.historyCalls == nil {
+		m.historyCalls = make(map[string][]estimators.TimedSample)
+	}
+	m.historyCalls[containerName] = append(m.historyCalls[containerName], samples...)
 }
 
 func (m *mockResourceEstimator) GetSingleResourceRecommendation(containerName string, _ estimators.ContainerResourceConstraints) recommendation.SingleResourceRecommendation {
@@ -281,9 +291,10 @@ func TestGetOrCreateEstimatorsCreatesNew(t *testing.T) {
 	policy := newTestPolicyObject("policy-a", newTestPolicySpec())
 	r := &podResourceRecommender{estimators: make(map[model.VpaID]*ResourceEstimators)}
 
-	est, err := r.getOrCreateEstimators(vpa, policy)
+	est, created, err := r.getOrCreateEstimators(vpa, policy)
 
 	assert.NoError(t, err)
+	assert.True(t, created)
 	assert.NotNil(t, est.CPU)
 	assert.NotNil(t, est.Memory)
 
@@ -299,20 +310,21 @@ func TestGetOrCreateEstimatorsReturnsCachedForSamePolicy(t *testing.T) {
 	policy := newTestPolicyObject("policy-a", newTestPolicySpec())
 	r := &podResourceRecommender{estimators: make(map[model.VpaID]*ResourceEstimators)}
 
-	first, firstErr := r.getOrCreateEstimators(vpa, policy)
-	second, secondErr := r.getOrCreateEstimators(vpa, policy)
+	first, _, firstErr := r.getOrCreateEstimators(vpa, policy)
+	second, created, secondErr := r.getOrCreateEstimators(vpa, policy)
 
 	assert.NoError(t, firstErr)
 	assert.NoError(t, secondErr)
 	assert.Same(t, first, second)
+	assert.False(t, created)
 }
 
 func TestGetOrCreateEstimatorsRecreatesWhenPolicyChanges(t *testing.T) {
 	vpa := newTestVPA("default", "my-vpa", "policy-a")
 	r := &podResourceRecommender{estimators: make(map[model.VpaID]*ResourceEstimators)}
 
-	first, firstErr := r.getOrCreateEstimators(vpa, newTestPolicyObject("policy-a", newTestPolicySpec()))
-	second, secondErr := r.getOrCreateEstimators(vpa, newTestPolicyObject("policy-b", newTestPolicySpec()))
+	first, _, firstErr := r.getOrCreateEstimators(vpa, newTestPolicyObject("policy-a", newTestPolicySpec()))
+	second, _, secondErr := r.getOrCreateEstimators(vpa, newTestPolicyObject("policy-b", newTestPolicySpec()))
 
 	assert.NoError(t, firstErr)
 	assert.NoError(t, secondErr)
@@ -325,14 +337,39 @@ func TestGetOrCreateEstimatorsRecreatesWhenPolicyChanges(t *testing.T) {
 	assert.Same(t, second, r.estimators[vpa.ID])
 }
 
+// An edit to the policy spec keeps its UID and bumps its generation, and
+// recreates the estimators.
+func TestGetOrCreateEstimatorsRecreatesWhenPolicySpecIsEdited(t *testing.T) {
+	vpa := newTestVPA("default", "my-vpa", "policy-a")
+	r := &podResourceRecommender{estimators: make(map[model.VpaID]*ResourceEstimators)}
+	policy := newTestPolicyObject("policy-a", newTestPolicySpec())
+	policy.Generation = 1
+
+	first, _, firstErr := r.getOrCreateEstimators(vpa, policy)
+	edited := policy.DeepCopy()
+	edited.Generation = 2
+	edited.Spec.Resources.CPU = newPercentileHysteresisHeuristic(0.5, 0.1, "1h")
+	second, created, secondErr := r.getOrCreateEstimators(vpa, edited)
+	cached, cachedCreated, cachedErr := r.getOrCreateEstimators(vpa, edited)
+
+	assert.NoError(t, firstErr)
+	assert.NoError(t, secondErr)
+	assert.NoError(t, cachedErr)
+	assert.NotSame(t, first, second)
+	assert.True(t, created)
+	assert.Equal(t, int64(2), second.policyGeneration)
+	assert.Same(t, second, cached)
+	assert.False(t, cachedCreated)
+}
+
 func TestGetOrCreateEstimatorsSeparatesByVPA(t *testing.T) {
 	policy := newTestPolicyObject("policy-a", newTestPolicySpec())
 	vpaA := newTestVPA("default", "vpa-a", "policy-a")
 	vpaB := newTestVPA("default", "vpa-b", "policy-a")
 	r := &podResourceRecommender{estimators: make(map[model.VpaID]*ResourceEstimators)}
 
-	first, firstErr := r.getOrCreateEstimators(vpaA, policy)
-	second, secondErr := r.getOrCreateEstimators(vpaB, policy)
+	first, _, firstErr := r.getOrCreateEstimators(vpaA, policy)
+	second, _, secondErr := r.getOrCreateEstimators(vpaB, policy)
 
 	assert.NoError(t, firstErr)
 	assert.NoError(t, secondErr)
@@ -552,8 +589,8 @@ func TestGetOrCreateEstimatorsRecreatesWhenPolicyUIDChanges(t *testing.T) {
 	secondPolicy := newTestPolicyObject("policy-a", newTestPolicySpec())
 	secondPolicy.UID = types.UID("policy-uid-2")
 
-	first, firstErr := r.getOrCreateEstimators(vpa, firstPolicy)
-	second, secondErr := r.getOrCreateEstimators(vpa, secondPolicy)
+	first, _, firstErr := r.getOrCreateEstimators(vpa, firstPolicy)
+	second, _, secondErr := r.getOrCreateEstimators(vpa, secondPolicy)
 
 	assert.NoError(t, firstErr)
 	assert.NoError(t, secondErr)
@@ -610,7 +647,7 @@ func TestCreatePodResourceRecommender(t *testing.T) {
 	lister := newVhapePolicyLister()
 	mc := &mockMetricsClient{}
 
-	rec := CreatePodResourceRecommender(PodRecommendationLimits{}, lister, mc)
+	rec := CreatePodResourceRecommender(PodRecommendationLimits{}, lister, mc, nil, nil)
 	assert.NotNil(t, rec)
 }
 
@@ -653,7 +690,7 @@ func TestGetOrCreateEstimatorsBuildsEstimatorsFromPolicyHeuristics(t *testing.T)
 	vpa := newTestVPA("default", "my-vpa", "policy-a")
 	r := &podResourceRecommender{estimators: make(map[model.VpaID]*ResourceEstimators)}
 
-	est, err := r.getOrCreateEstimators(vpa, newTestPolicyObject("policy-a", newTestPolicySpec()))
+	est, _, err := r.getOrCreateEstimators(vpa, newTestPolicyObject("policy-a", newTestPolicySpec()))
 
 	assert.NoError(t, err)
 	assert.IsType(t, &estimators.PercentileHysteresisEstimator{}, est.CPU.estimator)
@@ -708,7 +745,7 @@ func TestGetOrCreateEstimatorsReturnsErrorForInvalidHeuristics(t *testing.T) {
 			vpa := newTestVPA("default", "my-vpa", "policy")
 			r := &podResourceRecommender{estimators: make(map[model.VpaID]*ResourceEstimators)}
 
-			est, err := r.getOrCreateEstimators(vpa, newTestPolicyObject("policy", tt.spec))
+			est, _, err := r.getOrCreateEstimators(vpa, newTestPolicyObject("policy", tt.spec))
 
 			assert.Nil(t, est)
 			assert.ErrorContains(t, err, tt.wantErr)
@@ -727,8 +764,374 @@ func TestGetOrCreateEstimatorsSkipsHeuristicResolutionOnCacheHit(t *testing.T) {
 		estimators: map[model.VpaID]*ResourceEstimators{vpa.ID: cached},
 	}
 
-	est, err := r.getOrCreateEstimators(vpa, policy)
+	est, _, err := r.getOrCreateEstimators(vpa, policy)
 
 	assert.NoError(t, err)
 	assert.Same(t, cached, est)
+}
+
+func usageSamples(start time.Time, cpu, memory model.ResourceAmount) []model.ContainerUsageSample {
+	return []model.ContainerUsageSample{
+		{MeasureStart: start, Usage: cpu, Resource: model.ResourceCPU},
+		{MeasureStart: start, Usage: memory, Resource: model.ResourceMemory},
+	}
+}
+
+func newMockEstimators() (*ResourceEstimators, *mockResourceEstimator, *mockResourceEstimator) {
+	cpuEstimator := &mockResourceEstimator{}
+	memoryEstimator := &mockResourceEstimator{}
+	return &ResourceEstimators{
+		CPU:       resourceEstimator{estimator: cpuEstimator},
+		Memory:    resourceEstimator{estimator: memoryEstimator},
+		policyUID: types.UID("uid-policy"),
+	}, cpuEstimator, memoryEstimator
+}
+
+func TestLoadStartupHistoryLoadsMatchingPods(t *testing.T) {
+	start := time.Now().Add(-time.Hour)
+	vpa := model.NewVpa(
+		model.VpaID{Namespace: "default", VpaName: "vpa"},
+		labels.SelectorFromSet(labels.Set{"app": "web"}),
+		time.Now(),
+	)
+	livePod := model.PodID{Namespace: "default", PodName: "web-live"}
+	r := &podResourceRecommender{startupHistory: map[model.PodID]*history.PodHistory{
+		// Live pod, unknown labels: matched through the VPA's live pods.
+		livePod: {Samples: map[string][]model.ContainerUsageSample{
+			"app": usageSamples(start, 100, 1000),
+		}},
+		// Gone pod: matched through its last known labels.
+		{Namespace: "default", PodName: "web-gone"}: {
+			LastLabels: map[string]string{"app": "web"},
+			Samples: map[string][]model.ContainerUsageSample{
+				"app":     usageSamples(start, 200, 2000),
+				"sidecar": usageSamples(start, 999, 9999),
+			},
+		},
+		{Namespace: "default", PodName: "db"}: {
+			LastLabels: map[string]string{"app": "db"},
+			Samples:    map[string][]model.ContainerUsageSample{"app": usageSamples(start, 999, 9999)},
+		},
+		{Namespace: "other", PodName: "web"}: {
+			LastLabels: map[string]string{"app": "web"},
+			Samples:    map[string][]model.ContainerUsageSample{"app": usageSamples(start, 999, 9999)},
+		},
+	}}
+	est, cpuEstimator, memoryEstimator := newMockEstimators()
+
+	r.loadHistory(
+		vpa,
+		[]model.PodID{livePod},
+		model.ContainerNameToAggregateStateMap{"app": model.NewAggregateContainerState()},
+		est,
+	)
+
+	assert.ElementsMatch(t, []estimators.TimedSample{
+		{Value: 100, Timestamp: start},
+		{Value: 200, Timestamp: start},
+	}, cpuEstimator.historyCalls["app"])
+	assert.ElementsMatch(t, []estimators.TimedSample{
+		{Value: 1000, Timestamp: start},
+		{Value: 2000, Timestamp: start},
+	}, memoryEstimator.historyCalls["app"])
+	assert.NotContains(t, cpuEstimator.historyCalls, "sidecar")
+}
+
+func TestLoadStartupHistoryMatchesGonePodsByOwner(t *testing.T) {
+	start := time.Now().Add(-time.Hour)
+	vpa := model.NewVpa(
+		model.VpaID{Namespace: "default", VpaName: "vpa"},
+		labels.SelectorFromSet(labels.Set{"app": "web"}),
+		time.Now(),
+	)
+	vpa.TargetRef = &autoscaling.CrossVersionObjectReference{Kind: "Deployment", Name: "web", APIVersion: "apps/v1"}
+	ownedByWeb := []history.PodOwner{{Kind: "ReplicaSet", Name: "web-7d4b9c"}, {Kind: "Deployment", Name: "web"}}
+	r := &podResourceRecommender{startupHistory: map[model.PodID]*history.PodHistory{
+		// Gone pod without labels: matched through its owners.
+		{Namespace: "default", PodName: "web-7d4b9c-abcde"}: {
+			Owners:  ownedByWeb,
+			Samples: map[string][]model.ContainerUsageSample{"app": usageSamples(start, 100, 1000)},
+		},
+		{Namespace: "other", PodName: "web-7d4b9c-abcde"}: {
+			Owners:  ownedByWeb,
+			Samples: map[string][]model.ContainerUsageSample{"app": usageSamples(start, 999, 9999)},
+		},
+		{Namespace: "default", PodName: "api-5f6c7d-fghij"}: {
+			Owners:  []history.PodOwner{{Kind: "ReplicaSet", Name: "api-5f6c7d"}, {Kind: "Deployment", Name: "api"}},
+			Samples: map[string][]model.ContainerUsageSample{"app": usageSamples(start, 999, 9999)},
+		},
+		{Namespace: "default", PodName: "web"}: {
+			Owners:  []history.PodOwner{{Kind: "StatefulSet", Name: "web"}},
+			Samples: map[string][]model.ContainerUsageSample{"app": usageSamples(start, 999, 9999)},
+		},
+	}}
+	est, cpuEstimator, memoryEstimator := newMockEstimators()
+
+	r.loadHistory(
+		vpa,
+		nil,
+		model.ContainerNameToAggregateStateMap{"app": model.NewAggregateContainerState()},
+		est,
+	)
+
+	assert.Equal(t, []estimators.TimedSample{{Value: 100, Timestamp: start}}, cpuEstimator.historyCalls["app"])
+	assert.Equal(t, []estimators.TimedSample{{Value: 1000, Timestamp: start}}, memoryEstimator.historyCalls["app"])
+}
+
+// fakeNamespaceHistoryProvider returns a fixed history and records what was asked.
+type fakeNamespaceHistoryProvider struct {
+	history map[model.PodID]*history.PodHistory
+	err     error
+	calls   []string
+}
+
+func (f *fakeNamespaceHistoryProvider) GetNamespaceHistory(namespace string) (map[model.PodID]*history.PodHistory, error) {
+	f.calls = append(f.calls, namespace)
+	return f.history, f.err
+}
+
+func TestLoadHistoryLoadsNothingAfterReleaseWithoutProvider(t *testing.T) {
+	vpa := newTestVPA("default", "vpa", "policy")
+	podID := model.PodID{Namespace: "default", PodName: "pod"}
+	r := &podResourceRecommender{startupHistory: map[model.PodID]*history.PodHistory{
+		podID: {Samples: map[string][]model.ContainerUsageSample{
+			"app": usageSamples(time.Now().Add(-time.Hour), 100, 1000),
+		}},
+	}}
+	est, cpuEstimator, _ := newMockEstimators()
+
+	r.ReleaseHistory()
+	r.loadHistory(
+		vpa,
+		[]model.PodID{podID},
+		model.ContainerNameToAggregateStateMap{"app": model.NewAggregateContainerState()},
+		est,
+	)
+
+	assert.Nil(t, r.startupHistory)
+	assert.Empty(t, cpuEstimator.historyCalls)
+}
+
+// While the startup history is held, the workload history is not queried.
+func TestLoadHistoryUsesStartupHistoryBeforeRelease(t *testing.T) {
+	start := time.Now().Add(-time.Hour)
+	vpa := newTestVPA("default", "vpa", "policy")
+	vpa.TargetRef = &autoscaling.CrossVersionObjectReference{Kind: "Deployment", Name: "web"}
+	podID := model.PodID{Namespace: "default", PodName: "web-1"}
+	provider := &fakeNamespaceHistoryProvider{}
+	r := &podResourceRecommender{
+		historyProvider: provider,
+		startupHistory: map[model.PodID]*history.PodHistory{
+			podID: {Samples: map[string][]model.ContainerUsageSample{"app": usageSamples(start, 100, 1000)}},
+		},
+	}
+	est, cpuEstimator, _ := newMockEstimators()
+
+	r.loadHistory(vpa, []model.PodID{podID}, model.ContainerNameToAggregateStateMap{"app": model.NewAggregateContainerState()}, est)
+
+	assert.Empty(t, provider.calls)
+	assert.Equal(t, []estimators.TimedSample{{Value: 100, Timestamp: start}}, cpuEstimator.historyCalls["app"])
+}
+
+// After the startup history is released, estimators are seeded with the
+// history of the namespace of the VPA, and pods of other workloads are left out
+// by their owners.
+func TestLoadHistoryReadsWorkloadHistoryAfterRelease(t *testing.T) {
+	start := time.Now().Add(-time.Hour)
+	vpa := newTestVPA("default", "vpa", "policy")
+	vpa.PodSelector = labels.SelectorFromSet(labels.Set{"app": "web"})
+	vpa.TargetRef = &autoscaling.CrossVersionObjectReference{Kind: "Deployment", Name: "web"}
+	livePod := model.PodID{Namespace: "default", PodName: "web-7d4b9c-live"}
+	provider := &fakeNamespaceHistoryProvider{history: map[model.PodID]*history.PodHistory{
+		livePod: {Samples: map[string][]model.ContainerUsageSample{"app": usageSamples(start, 100, 1000)}},
+		{Namespace: "default", PodName: "web-7d4b9c-gone"}: {
+			Owners:  []history.PodOwner{{Kind: "ReplicaSet", Name: "web-7d4b9c"}, {Kind: "Deployment", Name: "web"}},
+			Samples: map[string][]model.ContainerUsageSample{"app": usageSamples(start, 200, 2000)},
+		},
+		{Namespace: "default", PodName: "web-worker-5f6d7c-gone"}: {
+			Owners:  []history.PodOwner{{Kind: "ReplicaSet", Name: "web-worker-5f6d7c"}, {Kind: "Deployment", Name: "web-worker"}},
+			Samples: map[string][]model.ContainerUsageSample{"app": usageSamples(start, 999, 9999)},
+		},
+	}}
+	r := &podResourceRecommender{historyProvider: provider}
+	est, cpuEstimator, memoryEstimator := newMockEstimators()
+
+	r.ReleaseHistory()
+	r.loadHistory(vpa, []model.PodID{livePod}, model.ContainerNameToAggregateStateMap{"app": model.NewAggregateContainerState()}, est)
+
+	assert.Equal(t, []string{"default"}, provider.calls)
+	assert.ElementsMatch(t, []estimators.TimedSample{
+		{Value: 100, Timestamp: start},
+		{Value: 200, Timestamp: start},
+	}, cpuEstimator.historyCalls["app"])
+	assert.ElementsMatch(t, []estimators.TimedSample{
+		{Value: 1000, Timestamp: start},
+		{Value: 2000, Timestamp: start},
+	}, memoryEstimator.historyCalls["app"])
+}
+
+// VPAs of the same namespace created in the same cycle share one read, and
+// the read is done again in the next cycle.
+func TestLoadHistoryReadsEachNamespaceOncePerCycle(t *testing.T) {
+	provider := &fakeNamespaceHistoryProvider{}
+	r := &podResourceRecommender{historyProvider: provider}
+	states := model.ContainerNameToAggregateStateMap{"app": model.NewAggregateContainerState()}
+	r.ReleaseHistory()
+
+	for _, vpa := range []*model.Vpa{
+		newTestVPA("default", "web", "policy"),
+		newTestVPA("default", "worker", "policy"),
+		newTestVPA("other", "web", "policy"),
+	} {
+		est, _, _ := newMockEstimators()
+		r.loadHistory(vpa, nil, states, est)
+	}
+	assert.Equal(t, []string{"default", "other"}, provider.calls)
+
+	r.ReleaseHistory()
+	est, _, _ := newMockEstimators()
+	r.loadHistory(newTestVPA("default", "web", "policy"), nil, states, est)
+	assert.Equal(t, []string{"default", "other", "default"}, provider.calls)
+}
+
+// A failed read is not retried in the same cycle.
+func TestLoadHistoryDoesNotRetryFailedNamespaceInSameCycle(t *testing.T) {
+	provider := &fakeNamespaceHistoryProvider{err: fmt.Errorf("prometheus is down")}
+	r := &podResourceRecommender{historyProvider: provider}
+	states := model.ContainerNameToAggregateStateMap{"app": model.NewAggregateContainerState()}
+	r.ReleaseHistory()
+
+	for _, name := range []string{"web", "worker"} {
+		est, _, _ := newMockEstimators()
+		r.loadHistory(newTestVPA("default", name, "policy"), nil, states, est)
+	}
+
+	assert.Len(t, provider.calls, 1)
+}
+
+func TestLoadHistoryStartsEmptyWhenWorkloadHistoryFails(t *testing.T) {
+	vpa := newTestVPA("default", "vpa", "policy")
+	vpa.TargetRef = &autoscaling.CrossVersionObjectReference{Kind: "Deployment", Name: "web"}
+	provider := &fakeNamespaceHistoryProvider{err: fmt.Errorf("prometheus is down")}
+	r := &podResourceRecommender{historyProvider: provider}
+	est, cpuEstimator, _ := newMockEstimators()
+
+	r.ReleaseHistory()
+	r.loadHistory(vpa, nil, model.ContainerNameToAggregateStateMap{"app": model.NewAggregateContainerState()}, est)
+
+	assert.Len(t, provider.calls, 1)
+	assert.Empty(t, cpuEstimator.historyCalls)
+}
+
+// A VPA that moves to another policy gets new estimators, which are seeded
+// with the history of its workload again.
+func TestGetRecommendedPodResourcesSeedsEstimatorsAfterPolicyChange(t *testing.T) {
+	start := time.Now().Add(-40 * time.Minute)
+	podID := model.PodID{Namespace: "default", PodName: "web-1"}
+	provider := &fakeNamespaceHistoryProvider{history: map[model.PodID]*history.PodHistory{
+		podID: {Samples: map[string][]model.ContainerUsageSample{"app": {
+			{MeasureStart: start, Usage: 100, Resource: model.ResourceCPU},
+			{MeasureStart: start.Add(35 * time.Minute), Usage: 300, Resource: model.ResourceCPU},
+		}}},
+	}}
+	spec := newTestPolicySpec()
+	spec.Resources.CPU = newPercentileHysteresisHeuristic(1, 0, "1h")
+	r := &podResourceRecommender{
+		policyLister: newVhapePolicyLister(
+			newTestPolicyObject("policy-a", newTestPolicySpec()),
+			newTestPolicyObject("policy-b", spec),
+		),
+		metricsClient:   &mockMetricsClient{},
+		estimators:      make(map[model.VpaID]*ResourceEstimators),
+		historyProvider: provider,
+	}
+	vpa := newTestVPA("default", "vpa", "policy-a")
+	vpa.TargetRef = &autoscaling.CrossVersionObjectReference{Kind: "Deployment", Name: "web"}
+	states := model.ContainerNameToAggregateStateMap{"app": model.NewAggregateContainerState()}
+	r.ReleaseHistory()
+
+	_, firstErr := r.GetRecommendedPodResources(states, vpa, []model.PodID{podID})
+	_, cachedErr := r.GetRecommendedPodResources(states, vpa, []model.PodID{podID})
+	// The policy changes in the next cycle.
+	r.ReleaseHistory()
+	vpa.Annotations[vhapePolicyAnnotation] = "policy-b"
+	_, secondErr := r.GetRecommendedPodResources(states, vpa, []model.PodID{podID})
+
+	assert.NoError(t, firstErr)
+	assert.NoError(t, cachedErr)
+	assert.NoError(t, secondErr)
+	// One read when the estimators are created, another when they are replaced.
+	assert.Len(t, provider.calls, 2)
+	got := r.estimators[vpa.ID].CPU.estimator.GetSingleResourceRecommendation("app", estimators.ContainerResourceConstraints{CurrentRequest: 50, Min: 1})
+	assert.Equal(t, model.ResourceAmount(300), got.Target)
+}
+
+// Only estimators created in the call are seeded, so the history is never
+// loaded twice into the same estimators.
+func TestGetRecommendedPodResourcesDoesNotSeedCachedEstimators(t *testing.T) {
+	vpa := newTestVPA("default", "vpa", "policy")
+	podID := model.PodID{Namespace: "default", PodName: "pod"}
+	est, cpuEstimator, _ := newMockEstimators()
+	r := &podResourceRecommender{
+		policyLister:  newVhapePolicyLister(newTestPolicyObject("policy", newTestPolicySpec())),
+		metricsClient: &mockMetricsClient{},
+		estimators:    map[model.VpaID]*ResourceEstimators{vpa.ID: est},
+		startupHistory: map[model.PodID]*history.PodHistory{
+			podID: {Samples: map[string][]model.ContainerUsageSample{
+				"app": usageSamples(time.Now().Add(-time.Hour), 100, 1000),
+			}},
+		},
+	}
+
+	_, err := r.GetRecommendedPodResources(
+		model.ContainerNameToAggregateStateMap{"app": model.NewAggregateContainerState()},
+		vpa,
+		[]model.PodID{podID},
+	)
+
+	assert.NoError(t, err)
+	assert.Empty(t, cpuEstimator.historyCalls)
+}
+
+// With the real estimator, the history read at startup gives enough coverage
+// for a recommendation in the first cycle, instead of the current request.
+func TestGetRecommendedPodResourcesRecommendsFromHistoryRightAfterStart(t *testing.T) {
+	policy := newTestPolicyObject("policy", vhape_types.VhapePolicySpec{
+		Resources: vhape_types.VhapeResourcesSpec{
+			CPU: vhape_types.ResourceScalingSpec{ScalingHeuristic: vhape_types.ResourceHeuristics{
+				estimators.PercentileHysteresis: runtime.RawExtension{
+					Raw: []byte(`{"percentile":1,"headroom":0,"slidingWindow":"24h","minimumCoverageWindow":"30m"}`),
+				},
+			}},
+			Memory: newPercentileHysteresisHeuristic(0.9, 0.1, "24h"),
+		},
+	})
+	vpa := newTestVPA("default", "vpa", policy.Name)
+	podID := model.PodID{Namespace: "default", PodName: "pod"}
+	now := time.Now()
+	r := &podResourceRecommender{
+		config:        PodRecommendationLimits{PodMinCPUMillicores: 10, PodMinMemoryMb: 1},
+		policyLister:  newVhapePolicyLister(policy),
+		metricsClient: &mockMetricsClient{},
+		estimators:    make(map[model.VpaID]*ResourceEstimators),
+		startupHistory: map[model.PodID]*history.PodHistory{
+			podID: {Samples: map[string][]model.ContainerUsageSample{
+				"app": append(usageSamples(now.Add(-2*time.Hour), 300, 1000), usageSamples(now.Add(-time.Hour), 400, 1000)...),
+			}},
+		},
+	}
+	state := model.NewAggregateContainerState()
+	state.ObserveRequest(model.Resources{model.ResourceCPU: 100, model.ResourceMemory: 1000}, now)
+	state.UpdateFromPolicy(&vpa_types.ContainerResourcePolicy{
+		ControlledResources: &[]v1.ResourceName{v1.ResourceCPU},
+	})
+
+	got, err := r.GetRecommendedPodResources(
+		model.ContainerNameToAggregateStateMap{"app": state},
+		vpa,
+		[]model.PodID{podID},
+	)
+
+	assert.NoError(t, err)
+	assert.Equal(t, model.ResourceAmount(400), got["app"].Target[model.ResourceCPU])
 }

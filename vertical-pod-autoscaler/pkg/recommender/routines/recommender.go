@@ -234,6 +234,9 @@ func (r *recommender) RunOnce() {
 	r.UpdateVPAs()
 	timer.ObserveStep("UpdateVPAs")
 
+	// The usage history held for this cycle is released once it is done.
+	r.podResourceRecommender.ReleaseHistory()
+
 	stepCtx, cancelFunc := context.WithDeadline(ctx, time.Now().Add(r.checkpointsWriteTimeout))
 	defer cancelFunc()
 	r.MaintainCheckpoints(stepCtx)

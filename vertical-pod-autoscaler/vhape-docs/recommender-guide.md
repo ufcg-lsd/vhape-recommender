@@ -106,13 +106,41 @@ status:
 
 To collect these recommendations as Prometheus metrics, see [Enabling VHAPE metrics collection](metrics-collection.md).
 
+To deploy a dedicated Prometheus instance for the VHAPE Recommender, see [VHAPE Prometheus installation](prometheus-installation.md) and the [VHAPE Prometheus guide](prometheus-guide.md).
+
 ## Operational notes
 
 ### Changes to the associated VHAPE policy restart estimators
 
 If the `VhapePolicy` annotation on the VPA object changes after the estimators have been created, the existing estimators are recreated using the new policy configuration.
 
-Because estimators retain container usage history, recreating them causes that history to be lost.
+Because estimators retain container usage history, recreating them causes that history to be lost. With `--storage=prometheus`, the new estimators read the usage history of the workload from Prometheus again, so the new policy is applied to the same history.
+
+### Using Prometheus as a data source
+
+By default, the recommender keeps usage samples only in memory and reads usage from metrics-server. With Prometheus, or a compatible server such as VictoriaMetrics, it can:
+
+- recover the usage history after a restart, after a policy change, and for workloads that were already running when their VPA was created (`--storage=prometheus`);
+- read the usage of each cycle over a 1-minute window, instead of the ~15 seconds of metrics-server (`--metrics-source=prometheus`).
+
+#### What Prometheus needs
+
+- The cAdvisor metrics `container_cpu_usage_seconds_total` and `container_memory_working_set_bytes`.
+- The kube-state-metrics owner metrics `kube_pod_owner`, `kube_replicaset_owner` and `kube_job_owner`, so that the history of pods that no longer run goes to the right VPA. kube-state-metrics exports them by default.
+
+#### Flags
+
+```text
+--metrics-source=prometheus
+--storage=prometheus
+--prometheus-address=http://prometheus-server.monitoring.svc:9090
+--prometheus-cadvisor-job-name=<job>
+```
+
+Set `--prometheus-cadvisor-job-name` to the job that scrapes cAdvisor, unless it is named `kubernetes-cadvisor`. If Prometheus needs authentication, add `--username` and `--password`, or `--prometheus-bearer-token`.
+
+The CPU usage rate window is the `--recommender-interval` (`1m` by default), which must be at least twice the scrape interval. The history resolution is also the `--recommender-interval`, unless `--history-resolution` sets a shorter one.
+
 
 ### Capping and post-processing
 
