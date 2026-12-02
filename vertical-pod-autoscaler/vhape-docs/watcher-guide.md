@@ -80,6 +80,8 @@ metadata:
 
 The map key identifies either a Pod-level resource metric (`resource/<resource>`) or a container resource metric (`container/<container>/<resource>`).
 
+Changing `manageHpa` on a policy immediately reconciles the Deployments targeted by the eligible VPAs that reference it. Other changes to the policy spec do not trigger HPA reconciliation.
+
 The conversion is one-way: setting `manageHpa` to `false`, changing Deployment requests, or deleting the watcher does not restore an HPA target to `Utilization`.
 
 ## Watch namespaces by regex
