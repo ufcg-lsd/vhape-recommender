@@ -302,10 +302,18 @@ func (h *Handler) onVhapePolicyAdd(obj interface{}) {
 	h.enqueueDeploymentFromVhapePolicy(vhapePolicy)
 }
 
-// VhapePolicy specs are immutable, so an update cannot change the desired
-// watcher configuration.
-func (h *Handler) onVhapePolicyUpdate(_, _ interface{}) {
-	klog.V(4).InfoS("Ignoring VhapePolicy update event")
+// Of the VhapePolicy spec, only manageHpa changes the desired watcher
+// configuration, so the other updates are ignored.
+func (h *Handler) onVhapePolicyUpdate(oldObj, newObj interface{}) {
+	oldPolicy, oldOK := vhapePolicyFromObj(oldObj)
+	newPolicy, newOK := vhapePolicyFromObj(newObj)
+	if !oldOK || !newOK || oldPolicy.Spec.ManageHPA == newPolicy.Spec.ManageHPA {
+		klog.V(4).InfoS("Ignoring VhapePolicy update event")
+		return
+	}
+
+	klog.InfoS("VhapePolicy manageHpa changed; enqueuing Deployments", "vhapePolicy", klog.KObj(newPolicy), "manageHpa", newPolicy.Spec.ManageHPA)
+	h.enqueueDeploymentFromVhapePolicy(newPolicy)
 }
 
 // VhapePolicy deletion does not require reconciliation.

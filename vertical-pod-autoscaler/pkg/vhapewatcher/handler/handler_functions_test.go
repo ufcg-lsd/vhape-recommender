@@ -562,12 +562,54 @@ func TestVhapePolicyHandlers(t *testing.T) {
 		testutil.AssertStringSlicesEqual(t, sink.deployments, nil)
 	})
 
-	t.Run("update and delete are ignored because policy spec is immutable", func(t *testing.T) {
+	t.Run("update without a manageHpa change and delete are ignored", func(t *testing.T) {
+		handler, sink := newHandler(t)
+		vpa := testutil.NewVPA("matching", testutil.TestNamespace, testutil.TestDeploymentName)
+		vpa.Annotations = map[string]string{vhapev1alpha1.VhapePolicyAnnotation: testutil.TestPolicyName}
+		vpa.Labels = map[string]string{vpaservice.VhapeLabel: "team-a-recommender"}
+		addVPAForPolicy(t, handler, vpa)
+		policy := &vhapev1alpha1.VhapePolicy{ObjectMeta: metav1.ObjectMeta{Name: testutil.TestPolicyName}}
+		edited := policy.DeepCopy()
+		edited.Generation = 2
+
+		handler.onVhapePolicyUpdate(policy, edited)
+		handler.onVhapePolicyDelete(policy)
+
+		testutil.AssertStringSlicesEqual(t, sink.deployments, nil)
+	})
+
+	for _, tc := range []struct {
+		name                 string
+		oldManage, newManage bool
+	}{
+		{name: "update enabling manageHpa enqueues policy Deployments", oldManage: false, newManage: true},
+		{name: "update disabling manageHpa enqueues policy Deployments", oldManage: true, newManage: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, sink := newHandler(t)
+			vpa := testutil.NewVPA("matching", testutil.TestNamespace, testutil.TestDeploymentName)
+			vpa.Annotations = map[string]string{vhapev1alpha1.VhapePolicyAnnotation: testutil.TestPolicyName}
+			vpa.Labels = map[string]string{vpaservice.VhapeLabel: "team-a-recommender"}
+			addVPAForPolicy(t, handler, vpa)
+			oldPolicy := &vhapev1alpha1.VhapePolicy{ObjectMeta: metav1.ObjectMeta{Name: testutil.TestPolicyName}}
+			oldPolicy.Spec.ManageHPA = tc.oldManage
+			newPolicy := oldPolicy.DeepCopy()
+			newPolicy.Spec.ManageHPA = tc.newManage
+
+			handler.onVhapePolicyUpdate(oldPolicy, newPolicy)
+
+			testutil.AssertStringSlicesEqual(t, sink.deployments, []string{
+				deploymentKey(testutil.TestNamespace, testutil.TestDeploymentName),
+			})
+		})
+	}
+
+	t.Run("update ignores unexpected objects", func(t *testing.T) {
 		handler, sink := newHandler(t)
 		policy := &vhapev1alpha1.VhapePolicy{ObjectMeta: metav1.ObjectMeta{Name: testutil.TestPolicyName}}
 
-		handler.onVhapePolicyUpdate(policy, policy)
-		handler.onVhapePolicyDelete(policy)
+		handler.onVhapePolicyUpdate("not-a-vhape-policy", policy)
+		handler.onVhapePolicyUpdate(policy, "not-a-vhape-policy")
 
 		testutil.AssertStringSlicesEqual(t, sink.deployments, nil)
 	})
