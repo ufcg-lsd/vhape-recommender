@@ -250,7 +250,8 @@ func (e *SMAEstimator) GetSingleResourceRecommendation(containerName string, con
 		}
 	}
 
-	base := resourceAmountFromFloat(predictSMA(samples, e.n, e.input))
+	scale := unitScale(e.resourceName)
+	base := resourceAmountFromFloat(predictSMA(samples, e.n, e.input, scale) * scale)
 	uncappedTarget := base + model.ScaleResource(base, recommendationMarginFraction)
 
 	conf := confidence(samples)
@@ -289,13 +290,38 @@ func (e *SMAEstimator) GetSingleResourceRecommendation(containerName string, con
 // minute. Like the original, it is zero for a single sample, which makes the
 // upper bound infinite (capped to model.MaxResourceAmount).
 func confidence(samples []TimedSample) float64 {
-	lifespanInDays := samples[len(samples)-1].Timestamp.Sub(samples[0].Timestamp).Hours() / 24
+	// Computed as float64(duration) / float64(24h), as getConfidence in Tiny
+	// (logic/estimator.go). Duration.Hours()/24 is mathematically equal but
+	// rounds differently, which can change the truncated upper bound by one
+	// millicore.
+	lifespanInDays := float64(samples[len(samples)-1].Timestamp.Sub(samples[0].Timestamp)) / float64(24*time.Hour)
 	samplesAmount := float64(len(samples)) / (60 * 24)
 
 	return math.Min(lifespanInDays, samplesAmount)
 }
 
+// unitScale returns the divisor that converts a resource amount to the unit in
+// which Tiny Autoscalers stores the samples of the moving average. The VPA
+// recommender used by Tiny converts CPU samples from millicores to cores when
+// they enter the model (aggregate_container_state.go, addCPUSample, with
+// CoresFromCPUAmount), so Predict_SMA computes in cores, and the estimation is
+// converted back with CPUAmountFromCores. Computing in cores instead of
+// millicores changes the floating-point rounding of the averages, which can
+// change the truncated result by one millicore. Other resources keep their
+// amount as is.
+func unitScale(resourceName model.ResourceName) float64 {
+	if resourceName == model.ResourceCPU {
+		return 1000.0
+	}
+
+	return 1.0
+}
+
 // predictSMA reproduces Predict_SMA from Tiny Autoscalers (util/observation.go).
+//
+// Each sample is divided by scale before the computation, as Tiny does when it
+// stores CPU samples in cores (see unitScale), and the prediction is returned
+// in that unit.
 //
 // It averages the last n samples over up to input windows, each shifted by one
 // sample, and extrapolates the trend between the newest and the oldest window.
@@ -304,10 +330,10 @@ func confidence(samples []TimedSample) float64 {
 // When exactly n samples are available there is a single window and the trend
 // divides by zero, producing NaN. The original has the same behavior, which is
 // kept on purpose.
-func predictSMA(samples []TimedSample, n, input int) float64 {
+func predictSMA(samples []TimedSample, n, input int, scale float64) float64 {
 	length := len(samples)
 	if length < n {
-		return averageSamples(samples)
+		return averageSamples(samples, scale)
 	}
 
 	windows := input
@@ -317,26 +343,26 @@ func predictSMA(samples []TimedSample, n, input int) float64 {
 
 	averages := make([]float64, 0, windows)
 	for i := 0; i < windows; i++ {
-		averages = append(averages, averageSamples(samples[length-i-n:length-i]))
+		averages = append(averages, averageSamples(samples[length-i-n:length-i], scale))
 	}
 
 	newest, oldest := averages[0], averages[len(averages)-1]
 	trend := (newest - oldest) / float64(len(averages)-1)
-	recent := averageSamples(samples[length-n:])
+	recent := averageSamples(samples[length-n:], scale)
 
 	return math.Max(1.05*recent, trend*0.9*float64(len(averages))+oldest)
 }
 
-// averageSamples returns the mean value of the given samples, or zero when
-// there are none.
-func averageSamples(samples []TimedSample) float64 {
+// averageSamples returns the mean value of the given samples, each divided by
+// scale, or zero when there are none.
+func averageSamples(samples []TimedSample, scale float64) float64 {
 	if len(samples) == 0 {
 		return 0
 	}
 
 	sum := 0.0
 	for _, sample := range samples {
-		sum += float64(sample.Value)
+		sum += float64(sample.Value) / scale
 	}
 
 	return sum / float64(len(samples))

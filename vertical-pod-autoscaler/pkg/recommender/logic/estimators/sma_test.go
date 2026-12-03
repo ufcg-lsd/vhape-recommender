@@ -108,7 +108,7 @@ func TestPredictSMA(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := predictSMA(timedSamples(time.Second, tt.values...), tt.n, tt.input)
+			got := predictSMA(timedSamples(time.Second, tt.values...), tt.n, tt.input, 1)
 
 			assert.InDelta(t, tt.want, got, 1e-9)
 		})
@@ -116,7 +116,7 @@ func TestPredictSMA(t *testing.T) {
 }
 
 func TestPredictSMAKeepsDivisionByZeroWithExactlyNSamples(t *testing.T) {
-	got := predictSMA(timedSamples(time.Second, 100, 200, 300), 3, 2)
+	got := predictSMA(timedSamples(time.Second, 100, 200, 300), 3, 2, 1)
 
 	assert.True(t, math.IsNaN(got), "Tiny Autoscalers divides by zero with a single window; got %v", got)
 }
@@ -136,6 +136,47 @@ func TestSMARecommendationFollowsTinyDecoratorChain(t *testing.T) {
 	assert.Equal(t, model.ResourceAmount(1207), got.UncappedTarget)
 	assert.Equal(t, model.ResourceAmount(435727), got.UpperBound)
 	assert.Equal(t, model.ResourceAmount(652), got.LowerBound)
+}
+
+func TestSMAComputesCPUInCoresAsTiny(t *testing.T) {
+	estimator := NewSMAEstimator(model.ResourceCPU, 3, 2, time.Hour)
+	// In cores, (0.251+0.205)/2*1000 = 227.99999999999997, truncated to 227,
+	// so target = 227 + trunc(227*0.15) = 261, as published by Tiny. In
+	// millicores the average would be exactly 228 and the target 262.
+	estimator.samples["app"] = timedSamples(time.Minute, 251, 205)
+
+	got := estimator.GetSingleResourceRecommendation("app", ContainerResourceConstraints{Min: 25})
+
+	assert.Equal(t, model.ResourceAmount(261), got.Target)
+}
+
+func TestSMAComputesLifespanAsTiny(t *testing.T) {
+	estimator := NewSMAEstimator(model.ResourceCPU, 3, 2, time.Hour)
+	// 27 samples of 12m one minute apart: base = trunc(1.05*12) = 12 and
+	// uncappedTarget = 12 + trunc(12*0.15) = 13. The lifespan is 26 minutes:
+	// in Tiny's arithmetic 0.018055555555555554 days, so the upper bound is
+	// 13*(1+1/lifespan) = 733.0; with Duration.Hours()/24 the lifespan would be
+	// 0.018055555555555557 days and the upper bound 732.9999999999999, truncated
+	// to 732.
+	values := make([]model.ResourceAmount, 27)
+	for i := range values {
+		values[i] = 12
+	}
+	estimator.samples["app"] = timedSamples(time.Minute, values...)
+
+	got := estimator.GetSingleResourceRecommendation("app", ContainerResourceConstraints{Min: 25})
+
+	assert.Equal(t, model.ResourceAmount(13), got.UncappedTarget)
+	assert.Equal(t, model.ResourceAmount(733), got.UpperBound)
+}
+
+func TestSMAComputesOtherResourcesInTheirAmount(t *testing.T) {
+	estimator := NewSMAEstimator(model.ResourceMemory, 3, 2, time.Hour)
+	estimator.samples["app"] = timedSamples(time.Minute, 251, 205)
+
+	got := estimator.GetSingleResourceRecommendation("app", ContainerResourceConstraints{})
+
+	assert.Equal(t, model.ResourceAmount(262), got.UncappedTarget)
 }
 
 func TestSMACapsUpperBoundWithSingleSample(t *testing.T) {
@@ -200,7 +241,7 @@ func TestSMAIdleContainerReachesZero(t *testing.T) {
 		estimator.FeedSamples("app", []model.ResourceAmount{0})
 	}
 
-	assert.Zero(t, predictSMA(estimator.samples["app"], 3, 2))
+	assert.Zero(t, predictSMA(estimator.samples["app"], 3, 2, unitScale(model.ResourceCPU)))
 }
 
 func TestSMAFeedsMultipleContainers(t *testing.T) {
