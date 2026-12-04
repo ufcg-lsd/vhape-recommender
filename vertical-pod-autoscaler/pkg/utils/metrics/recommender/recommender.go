@@ -77,6 +77,17 @@ var (
 		}, recommendationLabels,
 	)
 
+	workloadPolicyInfo = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Namespace: vhapeMetricsNamespace,
+			Name:      "workload_policy_info",
+			Help:      "VhapePolicy referenced by the VPA of a workload through its vhape/policy annotation. Always 1.",
+		}, []string{
+			"namespace", "verticalpodautoscaler",
+			"target_api_version", "target_kind", "target_name", "policy",
+		},
+	)
+
 	vpaObjectCount = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Namespace: metricsNamespace,
@@ -147,7 +158,7 @@ type ObjectCounter struct {
 
 // Register initializes all metrics for VPA Recommender
 func Register() {
-	prometheus.MustRegister(recommendationTarget, recommendationLowerBound, recommendationUpperBound)
+	prometheus.MustRegister(recommendationTarget, recommendationLowerBound, recommendationUpperBound, workloadPolicyInfo)
 	prometheus.MustRegister(vpaObjectCount, recommendationLatency, functionLatency, aggregateContainerStatesCount, metricServerResponses, prometheusClientRequestsCount, prometheusClientRequestsDuration)
 }
 
@@ -170,13 +181,28 @@ func (v VPARef) recommendationLabels(container, resource, unit string) []string 
 	return []string{v.Namespace, v.Name, container, resource, unit, v.TargetAPIVersion, v.TargetKind, v.TargetName}
 }
 
-// ResetRecommendations clears every recommendation series. It must be called
-// once per recommendation cycle, before any VPA is processed, so series of
-// removed VPAs or containers disappear instead of going stale.
+// ResetRecommendations clears every recommendation and workload policy series.
+// It must be called once per recommendation cycle, before any VPA is processed,
+// so series of removed VPAs, containers or policy references disappear instead
+// of going stale.
 func ResetRecommendations() {
 	recommendationTarget.Reset()
 	recommendationLowerBound.Reset()
 	recommendationUpperBound.Reset()
+	workloadPolicyInfo.Reset()
+}
+
+// RecordWorkloadPolicy exports the VhapePolicy a VPA references through its
+// annotation, so recommendation series can be joined with their policy on the
+// VPA and workload labels. An empty policy name records nothing.
+func RecordWorkloadPolicy(vpa VPARef, policy string) {
+	if policy == "" {
+		return
+	}
+	workloadPolicyInfo.WithLabelValues(
+		vpa.Namespace, vpa.Name,
+		vpa.TargetAPIVersion, vpa.TargetKind, vpa.TargetName, policy,
+	).Set(1)
 }
 
 // RecordRecommendation exports the recommendation written to a VPA status, with

@@ -47,7 +47,7 @@ func testRecommendation() *vpa_types.RecommendedPodResources {
 
 func newRecommendationRegistry() *prometheus.Registry {
 	reg := prometheus.NewRegistry()
-	reg.MustRegister(recommendationTarget, recommendationLowerBound, recommendationUpperBound)
+	reg.MustRegister(recommendationTarget, recommendationLowerBound, recommendationUpperBound, workloadPolicyInfo)
 	return reg
 }
 
@@ -86,6 +86,7 @@ func TestRecommendationsAreServedOnMetricsEndpoint(t *testing.T) {
 	ResetRecommendations()
 	reg := newRecommendationRegistry()
 	RecordRecommendation(testVPA, testRecommendation())
+	RecordWorkloadPolicy(testVPA, "default-policy")
 
 	server := httptest.NewServer(promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
 	defer server.Close()
@@ -100,6 +101,7 @@ func TestRecommendationsAreServedOnMetricsEndpoint(t *testing.T) {
 		"vhape_recommender_recommendation_target",
 		"vhape_recommender_recommendation_lowerbound",
 		"vhape_recommender_recommendation_upperbound",
+		"vhape_recommender_workload_policy_info",
 	} {
 		assert.Contains(t, string(body), "\n"+name+"{", "metric %s not served", name)
 	}
@@ -109,6 +111,7 @@ func TestRecommendationMetricNamesFollowPrometheusConventions(t *testing.T) {
 	ResetRecommendations()
 	reg := newRecommendationRegistry()
 	RecordRecommendation(testVPA, testRecommendation())
+	RecordWorkloadPolicy(testVPA, "default-policy")
 
 	families, err := reg.Gather()
 	require.NoError(t, err)
@@ -121,4 +124,30 @@ func TestRecommendationMetricNamesFollowPrometheusConventions(t *testing.T) {
 		messages = append(messages, problem.Metric+": "+problem.Text)
 	}
 	assert.Empty(t, messages, strings.Join(messages, "\n"))
+}
+
+func TestRecordWorkloadPolicyExportsInfoSeries(t *testing.T) {
+	ResetRecommendations()
+	RecordWorkloadPolicy(testVPA, "default-policy")
+
+	expected := `
+# HELP vhape_recommender_workload_policy_info VhapePolicy referenced by the VPA of a workload through its vhape/policy annotation. Always 1.
+# TYPE vhape_recommender_workload_policy_info gauge
+vhape_recommender_workload_policy_info{namespace="shop",policy="default-policy",target_api_version="apps/v1",target_kind="Deployment",target_name="api",verticalpodautoscaler="api-vpa"} 1
+`
+	assert.NoError(t, testutil.CollectAndCompare(workloadPolicyInfo, strings.NewReader(expected)))
+}
+
+func TestRecordWorkloadPolicyIgnoresEmptyPolicy(t *testing.T) {
+	ResetRecommendations()
+	RecordWorkloadPolicy(testVPA, "")
+
+	assert.Equal(t, 0, testutil.CollectAndCount(workloadPolicyInfo))
+}
+
+func TestResetRecommendationsRemovesWorkloadPolicySeries(t *testing.T) {
+	RecordWorkloadPolicy(testVPA, "default-policy")
+	ResetRecommendations()
+
+	assert.Equal(t, 0, testutil.CollectAndCount(workloadPolicyInfo))
 }

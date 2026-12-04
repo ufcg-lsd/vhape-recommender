@@ -34,7 +34,18 @@ Each metric is exported twice per container, once per resource, with the followi
 
 Values are in base units: cores for CPU and bytes for memory, the same units used by kube-state-metrics for requests and usage.
 
-Your collector adds its own labels on top of these, such as `job` and `instance`. With annotation-based discovery, the `namespace` of the series is the namespace of the VPA, while the namespace of the recommender Pod usually arrives as `kubernetes_namespace`.
+### Workload policy
+
+`vhape_recommender_workload_policy_info` tells which VhapePolicy each workload uses, as read from the `vhape/policy` annotation of its VPA. It always has the value `1` and has these labels:
+
+| Label | Value |
+|---|---|
+| `namespace` | namespace of the VPA object |
+| `verticalpodautoscaler` | name of the VPA object |
+| `target_api_version`, `target_kind`, `target_name` | the workload referenced by `spec.targetRef` |
+| `policy` | value of the `vhape/policy` annotation |
+
+It is exported for every VPA with the annotation, even before it has a recommendation. VPAs without the annotation have no series.
 
 ## Configure scraping
 
