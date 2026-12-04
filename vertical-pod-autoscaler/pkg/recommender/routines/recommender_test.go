@@ -26,6 +26,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	autoscaling "k8s.io/api/autoscaling/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -632,32 +633,60 @@ func exportedWorkloadPolicies(t *testing.T) map[string]string {
 	return policies
 }
 
-func TestRecordRecommendationsExportsWorkloadPolicy(t *testing.T) {
+// newClusterStateWithVPAs returns a cluster state where every given VPA is
+// observed and tracked.
+func newClusterStateWithVPAs(t *testing.T, vpas ...*v1.VerticalPodAutoscaler) model.ClusterState {
+	t.Helper()
 	clusterState := model.NewClusterState(time.Minute)
 	selector, err := metav1.LabelSelectorAsSelector(&metav1.LabelSelector{MatchLabels: map[string]string{"app": "test"}})
 	assert.NoError(t, err)
-
-	withPolicy := test.VerticalPodAutoscaler().WithName("vpa-a").WithNamespace("default").WithContainer("app").
-		WithAnnotations(map[string]string{vhape_types.VhapePolicyAnnotation: "policy-a"}).Get()
-	// No recommendation yet: the policy must be exported anyway.
-	withoutRecommendation := test.VerticalPodAutoscaler().WithName("vpa-b").WithNamespace("default").WithContainer("app").
-		WithAnnotations(map[string]string{vhape_types.VhapePolicyAnnotation: "policy-b"}).Get()
-	withoutPolicy := test.VerticalPodAutoscaler().WithName("vpa-c").WithNamespace("default").WithContainer("app").Get()
-
-	apiVPAs := []*v1.VerticalPodAutoscaler{withPolicy, withoutRecommendation, withoutPolicy}
-	for _, apiVpa := range apiVPAs {
-		assert.NoError(t, clusterState.AddOrUpdateVpa(apiVpa, selector))
+	for _, vpa := range vpas {
+		assert.NoError(t, clusterState.AddOrUpdateVpa(vpa, selector))
 	}
+	clusterState.SetObservedVPAs(vpas)
+	return clusterState
+}
+
+func vpaWithPolicy(name, policy string) *v1.VerticalPodAutoscaler {
+	return test.VerticalPodAutoscaler().WithName(name).WithNamespace("default").WithContainer("app").
+		WithAnnotations(map[string]string{vhape_types.VhapePolicyAnnotation: policy}).Get()
+}
+
+func TestRecordRecommendationsExportsPolicyOfVPAWithRecommendation(t *testing.T) {
+	clusterState := newClusterStateWithVPAs(t, vpaWithPolicy("vpa-a", "policy-a"))
 	clusterState.VPAs()[model.VpaID{Namespace: "default", VpaName: "vpa-a"}].UpdateRecommendation(
 		test.Recommendation().WithContainer("app").WithTarget("100m", "100Mi").Get(),
 	)
 
-	clusterState.SetObservedVPAs(apiVPAs)
 	recordRecommendations(clusterState)
-	assert.Equal(t, map[string]string{"vpa-a": "policy-a", "vpa-b": "policy-b"}, exportedWorkloadPolicies(t))
 
-	// vpa-a was deleted: its series must disappear in the next cycle.
-	clusterState.SetObservedVPAs(apiVPAs[1:])
+	assert.Equal(t, map[string]string{"vpa-a": "policy-a"}, exportedWorkloadPolicies(t))
+}
+
+func TestRecordRecommendationsExportsPolicyOfVPAWithoutRecommendation(t *testing.T) {
+	clusterState := newClusterStateWithVPAs(t, vpaWithPolicy("vpa-a", "policy-a"))
+
 	recordRecommendations(clusterState)
-	assert.Equal(t, map[string]string{"vpa-b": "policy-b"}, exportedWorkloadPolicies(t))
+
+	assert.Equal(t, map[string]string{"vpa-a": "policy-a"}, exportedWorkloadPolicies(t))
+}
+
+func TestRecordRecommendationsSkipsVPAWithoutPolicyAnnotation(t *testing.T) {
+	vpa := test.VerticalPodAutoscaler().WithName("vpa-a").WithNamespace("default").WithContainer("app").Get()
+	clusterState := newClusterStateWithVPAs(t, vpa)
+
+	recordRecommendations(clusterState)
+
+	assert.Empty(t, exportedWorkloadPolicies(t))
+}
+
+func TestRecordRecommendationsRemovesPolicyOfDeletedVPA(t *testing.T) {
+	clusterState := newClusterStateWithVPAs(t, vpaWithPolicy("vpa-a", "policy-a"))
+	recordRecommendations(clusterState)
+	require.NotEmpty(t, exportedWorkloadPolicies(t), "precondition: the policy is exported before the VPA is deleted")
+
+	clusterState.SetObservedVPAs(nil)
+	recordRecommendations(clusterState)
+
+	assert.Empty(t, exportedWorkloadPolicies(t))
 }

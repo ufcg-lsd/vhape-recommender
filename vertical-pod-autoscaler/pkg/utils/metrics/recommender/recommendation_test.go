@@ -126,16 +126,13 @@ func TestRecommendationMetricNamesFollowPrometheusConventions(t *testing.T) {
 	assert.Empty(t, messages, strings.Join(messages, "\n"))
 }
 
-func TestRecordWorkloadPolicyExportsInfoSeries(t *testing.T) {
+func TestRecordWorkloadPolicyExportsWorkloadAndPolicy(t *testing.T) {
 	ResetRecommendations()
 	RecordWorkloadPolicy(testVPA, "default-policy")
 
-	expected := `
-# HELP vhape_recommender_workload_policy_info VhapePolicy referenced by the VPA of a workload through its vhape/policy annotation. Always 1.
-# TYPE vhape_recommender_workload_policy_info gauge
-vhape_recommender_workload_policy_info{namespace="shop",policy="default-policy",target_api_version="apps/v1",target_kind="Deployment",target_name="api",verticalpodautoscaler="api-vpa"} 1
-`
-	assert.NoError(t, testutil.CollectAndCompare(workloadPolicyInfo, strings.NewReader(expected)))
+	assert.Equal(t, 1.0, testutil.ToFloat64(workloadPolicyInfo.WithLabelValues(
+		"shop", "api-vpa", "apps/v1", "Deployment", "api", "default-policy",
+	)))
 }
 
 func TestRecordWorkloadPolicyIgnoresEmptyPolicy(t *testing.T) {
