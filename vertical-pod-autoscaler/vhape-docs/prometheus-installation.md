@@ -33,15 +33,25 @@ helm upgrade --install vhape-prometheus \
 
 ### Configure the VHAPE Recommender address
 
-The VHAPE Recommender must be configured to query this Prometheus instance. Set the `--prometheus-address` flag on the recommender to point to the Service created by this chart:
+The VHAPE Recommender must be configured to query this Prometheus instance. The recommender chart passes each entry of `extraArgs` to the recommender as `--<flag>=<value>`. Set `prometheus-address` to the Service created by this chart, along with the flags that should read from it:
 
 ```bash
 helm upgrade --install vhape-recommender \
   oci://registry-1.docker.io/vtexlsd/vhape-recommender-chart \
   --namespace kube-system \
+  --set extraArgs.storage=prometheus \
+  --set extraArgs.metrics-source=prometheus \
   --set extraArgs.prometheus-address=http://vhape-prometheus.monitoring.svc:9090 \
   --wait
 ```
+
+| Flag | Effect |
+|------|--------|
+| `storage: prometheus` | Reads the history from Prometheus at startup instead of VPA checkpoints |
+| `metrics-source: prometheus` | Reads each cycle's usage from Prometheus instead of metrics-server |
+| `prometheus-address` | Address of the Prometheus query API |
+
+The two modes are independent: set only the ones you want.
 
 ### Customizing the installation
 

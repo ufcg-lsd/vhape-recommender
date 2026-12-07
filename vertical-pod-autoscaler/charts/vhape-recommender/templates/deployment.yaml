@@ -29,6 +29,9 @@ spec:
           args:
             - --recommender-name=vhape-recommender
             - --address=:{{ .Values.metrics.port }}
+            {{- range $flag, $value := .Values.extraArgs }}
+            - --{{ $flag }}={{ $value }}
+            {{- end }}
           ports:
             - name: metrics
               containerPort: {{ .Values.metrics.port }}

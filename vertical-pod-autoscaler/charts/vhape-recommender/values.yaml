@@ -11,6 +11,14 @@ metrics:
   # targets through them (such as vmagent's kubernetes-pods job) scrape it.
   scrape: true
 
+# Additional recommender flags, each rendered as --<flag>=<value>. For example,
+# to read usage and history from the VHAPE Prometheus:
+#   extraArgs:
+#     storage: prometheus
+#     metrics-source: prometheus
+#     prometheus-address: http://vhape-prometheus.monitoring.svc:9090
+extraArgs: {}
+
 resources:
   requests:
     cpu: "4"
