@@ -1,4 +1,4 @@
-# VhapePolicy used to compare VHAPE with the upstream VPA recommender (1.6.0).
+# VhapePolicy of the comparison with the upstream VPA recommender 1.6.0 (suite 1) and of the other workloads of suite 3.
 # An empty vpa block uses the VPA defaults for every parameter, i.e. the stock VPA recommender.
 apiVersion: autoscaling.vhape.io/v1alpha1
 kind: VhapePolicy

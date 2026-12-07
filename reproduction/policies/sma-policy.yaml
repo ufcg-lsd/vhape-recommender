@@ -1,4 +1,4 @@
-# VhapePolicy used to compare VHAPE with Tiny Autoscalers.
+# VhapePolicy of the comparison with Tiny Autoscalers (suite 2) and of the short-duration workloads of suite 3.
 # CPU: the sma heuristic with Tiny's serverless-recommender parameters, Predict_SMA(N=3, input=2).
 # Memory: Tiny keeps the VPA percentile estimator for memory; an empty vpa block uses the VPA defaults, which match it.
 apiVersion: autoscaling.vhape.io/v1alpha1

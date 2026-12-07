@@ -1,111 +1,109 @@
-# Reproducibility scripts
+# Running the experiments
 
-Scripts used to run the emulations and to produce the tables and figures of the paper.
-The emulation input (the workload description used by Klue) is not included.
+These scripts reproduce the emulations of the paper. This README follows a run from start to end: preparing the
+machine, running each scenario and comparing the results of each suite. The [main README](../README.md)
+describes what each suite compares.
 
-```
-emulation/   start, monitor and stop one emulation (run on the VM)
-analysis/    turn the collected data into comparison numbers and plot inputs
-plots/       figures and tables (R)
-```
+## Preparing the machine
 
-## Scripts
+Each run takes a machine of its own, with room for a minikube cluster of 6 CPUs and 14 GB of memory. The machine
+needs Docker, minikube, kubectl, Helm, Go, and Python 3 with PyYAML. It also needs Klue, from the repository and 
+commit in [`versions.env`](../versions.env).
 
-| Script | What it does |
-|---|---|
-| `emulation/start_emulation.sh` | Starts one emulation: creates the cluster, starts Klue and both recommenders at the same instant, VPA objects, collector and logs. |
-| `emulation/common.sh` | Shared settings and helpers of the emulation scripts. |
-| `emulation/create_vpa_objects.sh` | Creates two VPA objects (Off) per Deployment, one for each recommender. |
-| `emulation/collect_metrics.py` | Collects metrics-server samples, HPA status and VPA recommendations every second. |
-| `emulation/follow_recommender_log.sh` | Keeps a continuous log of a recommender pod, reconnecting if the stream drops. |
-| `emulation/stop_emulation.sh` | Saves logs and cluster state, stops Klue after a complete write cycle and stops all collectors. |
-| `emulation/check_validity.py` | Checks a stopped run: no restarts, no collection gaps, complete logs, clock in sync. |
-| `emulation/package_run.sh` | Packs a stopped run and its Klue output into a `.tar.gz` with its sha256. |
-| `emulation/start_suite3_objects.sh` | Suite 3, VHAPE side: turns off Klue's VPA, installs VHAPE and its policies, runs the object script. |
-| `analysis/build_sequences.py` | Builds each side's sequence of distinct recommendations (six fields) in the first 48 h. |
-| `analysis/compare_sequences.py` | Compares the k-th recommendation of the reference with the k-th of VHAPE (preservation table). |
-| `analysis/extract_workload_series.py` | Extracts the series of the workload with most target changes, per suite. |
-| `analysis/extract_cluster_total.py` | Sums the recommendations of all active workloads every 60 s. |
-| `analysis/recommender_usage_per_pod.R` | Suite 3: CPU and memory used by each recommender pod. |
-| `plots/plot_workloads.R` | Figure: target over time of one workload per suite (4 panels, normalized). |
-| `plots/plot_cluster.R` | Figure: sum of active targets in the cluster (3 panels, normalized). |
-| `plots/plot_resource_usage.R` | Figure: Suite 3 resource usage, VPA + Tiny vs VHAPE (5-min means by default). |
-| `plots/table_resource_usage.R` | Table: Suite 3 mean, P95 and maximum usage, and the reduction with VHAPE. |
-
-## Requirements
-
-- VM with docker, minikube, kubectl, helm, screen, chrony, Python 3 (with PyYAML) and R (data.table, ggplot2).
-- Klue checked out in `~/klue` (with its `venv`), or set `KLUE`.
-- This repository in `~/vhape-heuristics`, or set `REPO`.
-- A folder with the emulation input, passed as `TRACE_DIR`.
-
-## Suites 1 and 2: two recommenders in the same cluster
-
-Both recommenders run side by side in one cluster, reading the same metrics, with VPA objects in `updateMode: Off`.
-Each Deployment gets two objects: `<deployment>` for the reference (A) and `<deployment>--b` for VHAPE (B).
-Both recommender pods are released by an init container at the same instant, so their cycles start together.
-
-1. Start (the VM must be clean: no minikube cluster, no previous run):
-
-   ```bash
-   # Suite 1: VPA vs VHAPE (vpa-policy)
-   PAR=vpa-vhape TRACE_DIR=<input> emulation/start_emulation.sh ~/runs/suite1
-   # Suite 2: Tiny vs VHAPE (sma-policy, 1 s interval)
-   PAR=tiny-vhape TRACE_DIR=<input> emulation/start_emulation.sh ~/runs/suite2
-   ```
-
-   The script creates the cluster, starts Klue, configures and starts both recommenders, creates the VPA objects
-   (`create_vpa_objects.sh`) and starts the collector (`collect_metrics.py`) and the continuous recommender logs
-   (`follow_recommender_log.sh`). It returns with the emulation running. Exit codes: 0 running, 10 setup failure
-   (safe to retry), 20 failure after the emulation started, 30 VM not ready. Progress is in `run.log` and `status.txt`.
-
-2. After 48 h, stop, check and pack:
-
-   ```bash
-   emulation/stop_emulation.sh ~/runs/suite1
-   python3 emulation/check_validity.py ~/runs/suite1
-   emulation/package_run.sh ~/runs/suite1
-   ```
-
-   Then copy `~/runs/suite1.tar.gz` out of the VM and delete the cluster (`minikube delete`).
-
-## Suite 3: resource usage (VPA + Tiny vs a single VHAPE)
-
-Two separate clusters, one per scenario, with the same input:
-
-- **VPA + Tiny:** start the Klue emulation, remove the liveness probe of Klue's `vpa-recommender`, deploy Tiny
-  (`reproduction/tiny/deploy/tiny-recommender-suite-3.yaml` and `tiny-status-rbac.yaml`), set `--min-replicas=1` on
-  the `vpa-updater`, then run `reproduction/experiments/suite-3/create-vpa-objects.sh tiny-vpa '.*'`.
-- **VHAPE:** start the Klue emulation and run
-  `emulation/start_suite3_objects.sh "" "sma-policy vpa-policy" $REPO/reproduction/experiments/suite-3/create-vpa-objects.sh vhape '.*'`.
-
-After 48 h, copy the Klue output folder (`~/klue/output_csv_*`) of each run.
-
-## Analysis
+Klue installation:
 
 ```bash
-# Recommendation preservation (one-to-one sequence comparison, all six fields)
-python3 analysis/compare_sequences.py <run_dir> [workload_list]
-
-# Plot inputs
-python3 analysis/extract_workload_series.py <suite1_run> <suite2_run> <suite2_list> workload_series.csv
-python3 analysis/extract_cluster_total.py <suite1_run> <suite2_run> <suite2_list> cluster_total.csv [suite1_list]
-
-# Suite 3 usage per recommender pod (CPU in mCPU, memory in MiB)
-Rscript analysis/recommender_usage_per_pod.R <vpa_tiny_klue_dir> <vhape_klue_dir> recommender_usage.csv
+git clone https://github.com/ufcg-lsd/klue.git ~/klue
+cd ~/klue
+git checkout 2771d52
+git submodule update --init
+python3 -m venv venv 
+venv/bin/pip install -r requirements.txt
 ```
 
-`<run_dir>` is the extracted run folder. A workload list has one `<namespace>/<deployment>` per line and restricts
-the comparison to those workloads (Suite 2 uses only the short-lived workloads; Suite 1 can exclude them).
-`build_sequences.py` is used by the other analysis scripts.
+## Running a scenario
 
-## Figures and tables
+The input of an emulation is a directory with the three files Klue reads: `workload_description.json`,
+`infrastructure_description.json` and `pods_allocation.csv`. The trace used on the paper is kept outside this repository.
+
+`run_experiment.py` runs one scenario from start to end. It creates the minikube cluster and starts Klue, which
+installs the upstream VPA, the metrics-server and Prometheus and creates the workloads of the trace. While Klue
+prepares the workloads, the script replaces the VPA recommender with the recommenders of the scenario and gives every
+Deployment its VerticalPodAutoscaler objects, including the Deployments Klue creates later.
+
+Klue then starts replaying the trace and logs `Starting emulation.`. The script saves that instant as *t0*, from which
+the analysis counts time. From then on, in suites 1 and 2, it collects the recommendations every second. It returns
+when Klue reaches the end of the trace.
+
+The script takes four required arguments:
+
+- `--scenario`, the scenario;
+- `--output`, the output directory, which it creates and where it writes everything the run produces;
+- `--input`, the directory with the three input files of Klue described above;
+- `--klue`, the Klue directory.
+
+Suites 1 and 2 have one scenario each:
 
 ```bash
-Rscript plots/plot_workloads.R workload_series.csv <out_dir>
-Rscript plots/plot_cluster.R cluster_total.csv <out_dir>
-Rscript plots/plot_resource_usage.R recommender_usage.csv <out_dir> [window_minutes]
-Rscript plots/table_resource_usage.R recommender_usage.csv <out_dir>/resource_usage.tex
+python3 reproduction/scripts/emulation/run_experiment.py --scenario suite1 --output ~/runs/suite1 --input <input directory> --klue ~/klue
 ```
 
-The workload and cluster figures are normalized (each panel divided by the reference's peak).
+```bash
+python3 reproduction/scripts/emulation/run_experiment.py --scenario suite2 --output ~/runs/suite2 --input <input directory> --klue ~/klue
+```
+
+Suite 3 has two scenarios, each on its own machine with the same input. They also take `--sma-list`, a file with the
+short-duration workloads, which says which Deployments go to Tiny, or to the `sma` heuristic of VHAPE:
+
+```bash
+python3 reproduction/scripts/emulation/run_experiment.py --scenario suite3-tiny-vpa --output ~/runs/suite3-tiny-vpa --input <input directory> --klue ~/klue --sma-list <short-duration list>
+```
+
+```bash
+python3 reproduction/scripts/emulation/run_experiment.py --scenario suite3-vhape --output ~/runs/suite3-vhape --input <input directory> --klue ~/klue --sma-list <short-duration list>
+```
+
+A run lasts as long as the trace. At the end, the output directory holds:
+
+- `run.log`, the progress of the run, and `logs/klue.log`, the log of Klue;
+- `emulation-start.txt`, the instant t0;
+- `collection/vpa.csv`, the recommendations (suites 1 and 2 only);
+- `klue/`, a copy of Klue's output, with the Prometheus series of the run.
+
+The cluster is kept for inspection. Delete it with `minikube delete` before the next run on the same machine.
+
+## Comparing the recommendations of suites 1 and 2
+
+`compare_recommendations.py` checks whether VHAPE publishes the same recommendations as the baseline.
+
+For each container, it takes the recommendations each recommender published in the first 48 hours, in order, skipping
+repeats. It then compares the two lists position by position: the first with the first, the second with the second,
+and so on. Two recommendations are equal when their targets and bounds, for CPU and memory, are all equal. If one list
+is longer, its extra recommendations count as different. This is the comparison behind the recommendation-preservation
+table of the paper:
+
+```bash
+python3 reproduction/scripts/analysis/compare_recommendations.py --output ~/runs/suite1
+```
+
+```bash
+python3 reproduction/scripts/analysis/compare_recommendations.py --output ~/runs/suite2 --workload-list <short-duration list>
+```
+
+## Comparing the resource usage of suite 3
+
+`compare_usage.py` compares the CPU and memory used by the recommenders in the two scenarios of suite 3.
+For each recommender, it prints the mean, P95 and maximum usage. The last line gives how much less resources
+VHAPE uses in comparison to the original autoscalers.
+
+```bash
+python3 reproduction/scripts/analysis/compare_usage.py --tiny-vpa-output ~/runs/suite3-tiny-vpa --vhape-output ~/runs/suite3-vhape
+```
+
+## Tests
+
+`tests/` holds unit tests of the Python scripts. They require pytest:
+
+```bash
+python3 -m pytest reproduction/scripts/tests
+```
