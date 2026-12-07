@@ -26,8 +26,10 @@ A=vpa-recommender A_REC="" POL=vpa-policy INTERVAL_B=""
 case "$PAR" in vpa-vhape) B=vhape-recommender ;; vpa-vpa) B=vpa-recommender-b ;;
   tiny-vhape) A=tiny-recommender A_REC=tiny B=vhape-recommender POL=sma-policy INTERVAL_B=1s ;;
   *) echo "PAR must be vpa-vhape, vpa-vpa or tiny-vhape" >&2; exit 30 ;; esac
-for v in PAR A A_REC B POL INTERVAL_B MINIKUBE_CPUS MINIKUBE_MEM REC_REQ_CPU REC_REQ_MEM REC_LIM_CPU REC_LIM_MEM T_MINIKUBE T_VPA T_START \
-  DISK_MIN_GB OFFSET_B WAIT_T IMG_INIT TINY_QPS TINY_BURST KLUE REPO TRACE_DIR; do echo "$v=${!v}"; done >"$OUT/config.txt"
+for var in PAR A A_REC B POL INTERVAL_B MINIKUBE_CPUS MINIKUBE_MEM REC_REQ_CPU REC_REQ_MEM REC_LIM_CPU REC_LIM_MEM \
+  T_MINIKUBE T_VPA T_START DISK_MIN_GB OFFSET_B WAIT_T IMG_INIT TINY_QPS TINY_BURST KLUE REPO TRACE_DIR; do
+  echo "$var=${!var}"
+done >"$OUT/config.txt"
 echo "setup" >"$OUT/status.txt"
 log "start (same cluster, $A + $B); output $OUT"
 
@@ -86,13 +88,15 @@ if [ "$A" = tiny-recommender ]; then
   kubectl apply -f "$REPO/reproduction/tiny/deploy/tiny-status-rbac.yaml" >"$OUT/logs/tiny.log" 2>&1 || fail_setup "Tiny RBAC"
   python3 - "$REPO/reproduction/tiny/deploy/tiny-recommender-paper.yaml" "$REC_REQ_CPU" "$REC_REQ_MEM" "$REC_LIM_CPU" "$REC_LIM_MEM" "$TINY_QPS" "$TINY_BURST" <<'PY' |
 import json, sys, yaml
-d = yaml.safe_load(open(sys.argv[1]))
-c = d["spec"]["template"]["spec"]["containers"][0]
+manifest_file, req_cpu, req_mem, lim_cpu, lim_mem, qps, burst = sys.argv[1:8]
+deployment = yaml.safe_load(open(manifest_file))
+container = deployment["spec"]["template"]["spec"]["containers"][0]
 # --v=4 dumps every object to the log each second; --v=3 does not change the heuristic
-c["args"] = ["--v=3" if a == "--v=4" else a for a in c["args"]] + ["--kube-api-qps=" + sys.argv[6], "--kube-api-burst=" + sys.argv[7]]
-c["resources"] = {"requests": {"cpu": sys.argv[2], "memory": sys.argv[3]}, "limits": {"cpu": sys.argv[4], "memory": sys.argv[5]}}
-d["spec"]["replicas"] = 0
-print(json.dumps(d))
+container["args"] = ["--v=3" if arg == "--v=4" else arg for arg in container["args"]]
+container["args"] += ["--kube-api-qps=" + qps, "--kube-api-burst=" + burst]
+container["resources"] = {"requests": {"cpu": req_cpu, "memory": req_mem}, "limits": {"cpu": lim_cpu, "memory": lim_mem}}
+deployment["spec"]["replicas"] = 0
+print(json.dumps(deployment))
 PY
     kubectl apply -f - >>"$OUT/logs/tiny.log" 2>&1 || fail_setup "Tiny Deployment"
 else
@@ -116,18 +120,18 @@ else
   # copy of A's (already patched) Deployment with another name, label and --recommender-name
   ks get deploy "$A" -o json | python3 -c '
 import json, sys
-d = json.load(sys.stdin)
-for k in ("uid", "resourceVersion", "creationTimestamp", "generation", "managedFields", "annotations"):
-    d["metadata"].pop(k, None)
-d.pop("status", None)
-d["metadata"]["name"] = "vpa-recommender-b"
-d["metadata"].setdefault("labels", {})["app"] = "vpa-recommender-b"
-d["spec"]["selector"] = {"matchLabels": {"app": "vpa-recommender-b"}}
-d["spec"]["template"]["metadata"]["labels"] = {"app": "vpa-recommender-b"}
-c = d["spec"]["template"]["spec"]["containers"][0]
-c["args"] = c.get("args", []) + ["--recommender-name=vpa-recommender-b"]
-d["spec"]["replicas"] = 0
-print(json.dumps(d))' | kubectl apply -f - >"$OUT/logs/vpa-b.log" 2>&1 || fail_setup "creating vpa-recommender-b"
+deployment = json.load(sys.stdin)
+for key in ("uid", "resourceVersion", "creationTimestamp", "generation", "managedFields", "annotations"):
+    deployment["metadata"].pop(key, None)
+deployment.pop("status", None)
+deployment["metadata"]["name"] = "vpa-recommender-b"
+deployment["metadata"].setdefault("labels", {})["app"] = "vpa-recommender-b"
+deployment["spec"]["selector"] = {"matchLabels": {"app": "vpa-recommender-b"}}
+deployment["spec"]["template"]["metadata"]["labels"] = {"app": "vpa-recommender-b"}
+container = deployment["spec"]["template"]["spec"]["containers"][0]
+container["args"] = container.get("args", []) + ["--recommender-name=vpa-recommender-b"]
+deployment["spec"]["replicas"] = 0
+print(json.dumps(deployment))' | kubectl apply -f - >"$OUT/logs/vpa-b.log" 2>&1 || fail_setup "creating vpa-recommender-b"
 fi
 
 # --- wait-for-T init container on both (T and each one's advance come from env vars)
@@ -148,9 +152,9 @@ start_bg objs bash -c "'$HERE/create_vpa_objects.sh' '$B' '$A_REC' '$POL' >'$OUT
 log "object creation (A and B) started"
 
 # --- images of both on the node (kubelet pulls the main image only after the init container: pulling after T would delay one)
-for x in "$A" "$B"; do
-  img=$(ks get deploy "$x" -o jsonpath='{.spec.template.spec.containers[0].image}')
-  minikube image pull "$img" >>"$OUT/logs/pull.log" 2>&1 || fail_setup "pull of $x image ($img)"
+for rec in "$A" "$B"; do
+  image=$(ks get deploy "$rec" -o jsonpath='{.spec.template.spec.containers[0].image}')
+  minikube image pull "$image" >>"$OUT/logs/pull.log" 2>&1 || fail_setup "pull of $rec image ($image)"
 done
 
 # --- start both at the same T; B advances OFFSET_B s
@@ -163,18 +167,19 @@ log "both start at T = $(date -u -d @"$T" +%FT%TZ) (B advanced $OFFSET_B s)"
 ks rollout status deploy/"$A" --timeout=600s || fail_setup "$A not ready"
 ks rollout status deploy/"$B" --timeout=600s || fail_setup "$B not ready"
 
+# Checks the final setup of both recommenders; sets $reason and returns 1 on the first problem.
 check_setup() {
-  local x r q
-  for x in "$A" "$B"; do
-    [ "$(ks get pod -l "app=$x" --field-selector=status.phase=Running -o name | wc -l)" -eq 1 ] ||
-      { reason="not exactly one $x pod"; return 1; }
-    r=$(ks get pod -l "app=$x" --field-selector=status.phase=Running -o json)
-    case "$r" in *'"--v=3"'*) ;; *) reason="$x without --v=3"; return 1 ;; esac
-    case "$r" in *livenessProbe*) reason="$x with liveness probe"; return 1 ;; esac
-    case "$r" in *wait-t*) ;; *) reason="$x without the wait init container"; return 1 ;; esac
-    q=$(ks get pod -l "app=$x" --field-selector=status.phase=Running \
+  local rec pod_json requests
+  for rec in "$A" "$B"; do
+    [ "$(ks get pod -l "app=$rec" --field-selector=status.phase=Running -o name | wc -l)" -eq 1 ] ||
+      { reason="not exactly one $rec pod"; return 1; }
+    pod_json=$(ks get pod -l "app=$rec" --field-selector=status.phase=Running -o json)
+    case "$pod_json" in *'"--v=3"'*) ;; *) reason="$rec without --v=3"; return 1 ;; esac
+    case "$pod_json" in *livenessProbe*) reason="$rec with liveness probe"; return 1 ;; esac
+    case "$pod_json" in *wait-t*) ;; *) reason="$rec without the wait init container"; return 1 ;; esac
+    requests=$(ks get pod -l "app=$rec" --field-selector=status.phase=Running \
       -o jsonpath='{.items[0].spec.containers[0].resources.requests.cpu}/{.items[0].spec.containers[0].resources.requests.memory}')
-    [ "$q" = "$REC_REQ_CPU/$REC_REQ_MEM" ] || { reason="$x with request $q"; return 1; }
+    [ "$requests" = "$REC_REQ_CPU/$REC_REQ_MEM" ] || { reason="$rec with request $requests"; return 1; }
   done
   [ "$B" = vpa-recommender-b ] && { case "$(ks get deploy "$B" -o json)" in *--recommender-name=vpa-recommender-b*) ;;
     *) reason="$B without --recommender-name"; return 1 ;; esac; }
@@ -186,13 +191,14 @@ check_setup() {
   case "$(ks get pod -l app=vpa-updater --field-selector=status.phase=Running -o jsonpath='{.items[*].spec.containers[0].args}')" in
     *--min-replicas=1*) ;; *) reason="vpa-updater without --min-replicas=1"; return 1 ;; esac
 }
-for i in $(seq 24); do check_setup && break; sleep 5; done
+for attempt in $(seq 24); do check_setup && break; sleep 5; done   # up to 2 min
 check_setup || fail_setup "$reason"
-for x in "$A" "$B"; do
-  p=$(ks get pod -l "app=$x" --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')
-  echo "$x $p $(ks logs "$p" -c wait-t 2>/dev/null)" >>"$OUT/recommender-pods.txt"
-  start_bg "reclog-$x" "$HERE/follow_recommender_log.sh" "$OUT/logs/$x-continuous.log" "$OUT/logs/reconnections-$x.txt" "$p" ||
-    fail_setup "log of $x did not start"
+for rec in "$A" "$B"; do
+  pod=$(ks get pod -l "app=$rec" --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')
+  echo "$rec $pod $(ks logs "$pod" -c wait-t 2>/dev/null)" >>"$OUT/recommender-pods.txt"
+  start_bg "reclog-$rec" "$HERE/follow_recommender_log.sh" \
+    "$OUT/logs/$rec-continuous.log" "$OUT/logs/reconnections-$rec.txt" "$pod" ||
+    fail_setup "log of $rec did not start"
 done
 log "setup checked; init: $(tr '\n' ';' <"$OUT/recommender-pods.txt")"
 
@@ -226,19 +232,20 @@ sleep 120
 python3 - "$OUT/logs/$A-continuous.log" "$OUT/logs/$B-continuous.log" >"$OUT/phase.txt" <<'PY'
 import sys, re
 from datetime import datetime
-def runs(f):
-    r = []
-    for l in open(f):
-        if "Recommender Run" in l and l[:4].isdigit():
-            s = re.sub(r"(\.\d{6})\d+", r"\1", l.split()[0].replace("Z", "+00:00"))
-            r.append(datetime.fromisoformat(s).timestamp())
-    return sorted(set(r))
-a, b = runs(sys.argv[1]), runs(sys.argv[2])
-d = [min(b, key=lambda y: abs(y - x)) - x for x in a[-5:]] if a and b else []
-print(f"cycles A {len(a)} B {len(b)}; B - A in the last cycles (s): {[round(x, 2) for x in d]}")
+def cycle_times(log_file):
+    times = []
+    for line in open(log_file):
+        if "Recommender Run" in line and line[:4].isdigit():
+            timestamp = re.sub(r"(\.\d{6})\d+", r"\1", line.split()[0].replace("Z", "+00:00"))
+            times.append(datetime.fromisoformat(timestamp).timestamp())
+    return sorted(set(times))
+cycles_a, cycles_b = cycle_times(sys.argv[1]), cycle_times(sys.argv[2])
+# for each of the last 5 cycles of A, the offset of the closest cycle of B
+offsets = [min(cycles_b, key=lambda b: abs(b - a)) - a for a in cycles_a[-5:]] if cycles_a and cycles_b else []
+print(f"cycles A {len(cycles_a)} B {len(cycles_b)}; B - A in the last cycles (s): {[round(x, 2) for x in offsets]}")
 PY
 log "phase: $(cat "$OUT/phase.txt")"
-for n in objs collection events "reclog-$A" "reclog-$B"; do
-  [ -n "$(session_processes "$(cat "$OUT/pids/$n.sid")")" ] || fail "$n stopped right after starting"
+for name in objs collection events "reclog-$A" "reclog-$B"; do
+  [ -n "$(session_processes "$(cat "$OUT/pids/$name.sid")")" ] || fail "$name stopped right after starting"
 done
 log "emulation running until stop_emulation.sh"

@@ -23,7 +23,9 @@ args=$(kubectl -n kube-system get pod -l app=vpa-updater --field-selector=status
 case "$args" in *--min-replicas=1*) log "vpa-updater checked: $args" ;; *) log "ERROR: vpa-updater pod without --min-replicas=1 ($args)"; exit 1 ;; esac
 eval helm upgrade --install vhape-recommender vertical-pod-autoscaler/charts/vhape-recommender --namespace kube-system \
   --set image.tag=paper --set image.pullPolicy=Always $EXTRA --wait --timeout 10m || { log "ERROR installing VHAPE"; exit 1; }
-for p in $POLICIES; do kubectl apply -f reproduction/policies/$p.yaml || { log "ERROR applying policy $p"; exit 1; }; done
+for policy in $POLICIES; do
+  kubectl apply -f "reproduction/policies/$policy.yaml" || { log "ERROR applying policy $policy"; exit 1; }
+done
 kubectl -n kube-system get pod -l app=vhape-recommender -o jsonpath='{..imageID}{"\n"}'
 date -u +%FT%TZ > ~/objs-start.txt
 log "VHAPE ready, starting the object script: $*"

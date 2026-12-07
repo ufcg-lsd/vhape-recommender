@@ -15,16 +15,16 @@ comp=gzip; command -v pigz >/dev/null && comp=pigz
 tar -I "$comp" -cf "$PKG" -C "$(dirname "$OUT")" "$(basename "$OUT")" \
   --transform "s#^${NAME}#$(basename "$OUT")/klue/${NAME}#" -C "$(dirname "$KDIR")" "$NAME" ||
   fail "tar"
-list=$(tar -I "$comp" -tf "$PKG") || fail "package does not open"
-b=$(basename "$OUT")
-for f in emulation-start.txt klue-dir.txt run.log collection/metrics.csv collection/vpa.csv collection/hpa.csv \
+contents=$(tar -I "$comp" -tf "$PKG") || fail "package does not open"
+run=$(basename "$OUT")
+for file in emulation-start.txt klue-dir.txt run.log collection/metrics.csv collection/vpa.csv collection/hpa.csv \
   collection/queries.csv logs/emulation.log logs/pods-end.json; do
-  grep -qx "$b/$f" <<<"$list" || fail "package without $f"
+  grep -qx "$run/$file" <<<"$contents" || fail "package without $file"
 done
-grep -qxE "$b/logs/.*-recommender-continuous.log" <<<"$list" || fail "package without a continuous recommender log"
-n=$(grep -c "^$b/klue/$NAME/.*\.csv$" <<<"$list")
-m=$(ls "$KDIR"/*.csv | wc -l)
-[ "$n" -eq "$m" ] || fail "package has $n Klue CSVs, the folder has $m"
-grep -q "^$b/klue/$NAME/.*target\.csv$" <<<"$list" || fail "package without the target CSV"
+grep -qxE "$run/logs/.*-recommender-continuous.log" <<<"$contents" || fail "package without a continuous recommender log"
+packed_csvs=$(grep -c "^$run/klue/$NAME/.*\.csv$" <<<"$contents")
+klue_csvs=$(ls "$KDIR"/*.csv | wc -l)
+[ "$packed_csvs" -eq "$klue_csvs" ] || fail "package has $packed_csvs Klue CSVs, the folder has $klue_csvs"
+grep -q "^$run/klue/$NAME/.*target\.csv$" <<<"$contents" || fail "package without the target CSV"
 ( cd "$(dirname "$PKG")" && sha256sum "$(basename "$PKG")" >"$(basename "$PKG").sha256" )
-log "package ok: $(du -h "$PKG" | cut -f1), $m Klue CSVs; sha256 $(cut -c1-16 "$PKG.sha256")"
+log "package ok: $(du -h "$PKG" | cut -f1), $klue_csvs Klue CSVs; sha256 $(cut -c1-16 "$PKG.sha256")"

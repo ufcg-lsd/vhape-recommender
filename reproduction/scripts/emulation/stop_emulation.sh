@@ -17,10 +17,11 @@ echo "stopping" >"$OUT/status.txt"
 kubectl get pods -A -o wide >"$OUT/logs/pods-end.txt" 2>&1
 kubectl get pods -A -o json >"$OUT/logs/pods-end.json" 2>&1
 kubectl get events -A -o json >"$OUT/logs/events-end.json" 2>&1
-for d in vpa-recommender vhape-recommender vpa-recommender-b tiny-recommender vpa-updater metrics-server; do
-  ks get "deploy/$d" >/dev/null 2>&1 || continue
-  ks logs "deploy/$d" >"$OUT/logs/$d.log" 2>&1
-  ks logs "deploy/$d" --previous >"$OUT/logs/$d-previous.log" 2>/dev/null || rm -f "$OUT/logs/$d-previous.log"
+for deployment in vpa-recommender vhape-recommender vpa-recommender-b tiny-recommender vpa-updater metrics-server; do
+  ks get "deploy/$deployment" >/dev/null 2>&1 || continue
+  ks logs "deploy/$deployment" >"$OUT/logs/$deployment.log" 2>&1
+  ks logs "deploy/$deployment" --previous >"$OUT/logs/$deployment-previous.log" 2>/dev/null ||
+    rm -f "$OUT/logs/$deployment-previous.log"
 done
 ks logs kube-controller-manager-minikube >"$OUT/logs/kube-controller-manager.log" 2>&1
 
@@ -48,13 +49,14 @@ log "stopping Klue ($stop_reason)"
 left=""
 stop_session "$(cat "$OUT/pids/emu.sid")" || left+=" emu"
 screen -S emu -X quit 2>/dev/null
-for f in "$OUT"/pids/*.sid; do  # objs, collection, events and the recommender logs (reclog-<name>)
-  n=$(basename "$f" .sid); [ "$n" = emu ] && continue
-  stop_session "$(cat "$f" 2>/dev/null)" || left+=" $n"
+for sid_file in "$OUT"/pids/*.sid; do  # objs, collection, events and the recommender logs (reclog-<name>)
+  name=$(basename "$sid_file" .sid)
+  [ "$name" = emu ] && continue
+  stop_session "$(cat "$sid_file" 2>/dev/null)" || left+=" $name"
 done
 sleep 3
-k=$(klue_processes | tr '\n' ' ')
-[ -z "$k" ] || left+=" klue($k)"
+klue_left=$(klue_processes | tr '\n' ' ')
+[ -z "$klue_left" ] || left+=" klue($klue_left)"
 [ -z "$left" ] || fail "processes still alive:$left"
 log "Klue, objects, collector, events and recommender logs stopped"
 
@@ -63,8 +65,8 @@ cp /tmp/emulation.log "$OUT/logs/emulation.log" || fail "copying emulation.log"
 # --- Klue CSVs complete: each file ends with a newline
 ls -la --time-style=full-iso "$KDIR" >"$OUT/klue-files.txt"
 bad=""
-for f in "$KDIR"/*.csv; do
-  [ -s "$f" ] && [ "$(tail -c1 "$f" | od -An -c | tr -d ' ')" = '\n' ] || bad+=" $(basename "$f")"
+for csv_file in "$KDIR"/*.csv; do
+  [ -s "$csv_file" ] && [ "$(tail -c1 "$csv_file" | od -An -c | tr -d ' ')" = '\n' ] || bad+=" $(basename "$csv_file")"
 done
 [ -z "$bad" ] || fail "Klue CSVs without a complete last line:$bad"
 ls "$KDIR"/*target*.csv >/dev/null 2>&1 || fail "Klue folder without the target CSV"

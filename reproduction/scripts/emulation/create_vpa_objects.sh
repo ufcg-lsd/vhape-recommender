@@ -48,19 +48,25 @@ YAML
 }
 log "creating object pairs (Off): A = ${A_REC:-default}, B = $B (policy $POL)"
 while true; do
-  if obj=$(list verticalpodautoscalers NS:.metadata.namespace,N:.metadata.name) &&
-    dep=$(list deployments NS:.metadata.namespace,N:.metadata.name,U:.metadata.uid); then
-    existing=" $(awk '{printf "%s/%s ", $1, $2}' <<<"$obj")"
+  if objects=$(list verticalpodautoscalers NS:.metadata.namespace,N:.metadata.name) &&
+    deployments=$(list deployments NS:.metadata.namespace,N:.metadata.name,U:.metadata.uid); then
+    existing=" $(awk '{printf "%s/%s ", $1, $2}' <<<"$objects")"
     batch="" sent=""
-    while read -r ns n uid; do
-      [ -n "$ns" ] || continue
-      case "$SKIP" in *" $ns "*) continue ;; esac
-      a=0; b=0
-      case "$existing" in *" $ns/$n "*) a=1 ;; esac
-      case "$existing" in *" $ns/$n--b "*) b=1 ;; esac
-      [ $a = 0 ] && { batch+="$(vpa_object "$ns" "$n" "$n" "$uid" "$A_REC")"$'\n'; sent+="$ns/$n "; }
-      [ $b = 0 ] && { batch+="$(vpa_object "$ns" "$n--b" "$n" "$uid" "$B")"$'\n'; sent+="$ns/$n--b "; }
-    done <<<"$dep"
+    while read -r namespace deployment uid; do
+      [ -n "$namespace" ] || continue
+      case "$SKIP" in *" $namespace "*) continue ;; esac
+      has_a=0; has_b=0
+      case "$existing" in *" $namespace/$deployment "*) has_a=1 ;; esac
+      case "$existing" in *" $namespace/$deployment--b "*) has_b=1 ;; esac
+      if [ $has_a = 0 ]; then
+        batch+="$(vpa_object "$namespace" "$deployment" "$deployment" "$uid" "$A_REC")"$'\n'
+        sent+="$namespace/$deployment "
+      fi
+      if [ $has_b = 0 ]; then
+        batch+="$(vpa_object "$namespace" "$deployment--b" "$deployment" "$uid" "$B")"$'\n'
+        sent+="$namespace/$deployment--b "
+      fi
+    done <<<"$deployments"
     if [ -n "$batch" ]; then
       kubectl apply -f - <<<"$batch" >/dev/null 2>"$err" || log "error creating objects: $(tr '\n' ' ' <"$err")"
       log "sent $(wc -w <<<"$sent") objects"
