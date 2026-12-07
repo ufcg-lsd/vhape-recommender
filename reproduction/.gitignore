@@ -1,1 +1,4 @@
 tiny/.build/
+w2c-workloads.txt
+__pycache__/
+.pytest_cache/

@@ -1,5 +1,5 @@
 # Lets the Tiny recommender write recommendations through the /status subresource, which modern VPA CRDs enable.
-# Pairs with the compat patch in pkg/utils/vpa/api.go (patches/vpa-base.patch).
+# Needed by compat patch 3, in pkg/utils/vpa/api.go (patches/vpa-base.patch); see tiny/README.md.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
