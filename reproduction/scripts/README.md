@@ -91,8 +91,8 @@ python3 analysis/compare_sequences.py <run_dir> [workload_list]
 python3 analysis/extract_workload_series.py <suite1_run> <suite2_run> <suite2_list> workload_series.csv
 python3 analysis/extract_cluster_total.py <suite1_run> <suite2_run> <suite2_list> cluster_total.csv [suite1_list]
 
-# Suite 3 usage per recommender pod (needs the external core_paper.R)
-Rscript analysis/recommender_usage_per_pod.R <core_paper_dir> <vpa_tiny_klue_dir> <vhape_klue_dir> recommender_usage.csv
+# Suite 3 usage per recommender pod (CPU in mCPU, memory in MiB)
+Rscript analysis/recommender_usage_per_pod.R <vpa_tiny_klue_dir> <vhape_klue_dir> recommender_usage.csv
 ```
 
 `<run_dir>` is the extracted run folder. A workload list has one `<namespace>/<deployment>` per line and restricts
