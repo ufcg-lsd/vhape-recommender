@@ -6,9 +6,20 @@
 #   3. applies patches/vpa-base.patch to the VPA base;
 #   4. builds the binary and the image with Tiny's own Dockerfile.
 #
-# Usage: tiny/build.sh [image]   (default image: tiny-serverless-recommender:repro)
-# WORK=<dir> overrides the build directory (default: tiny/.build).
+# The clone is shallow and sparse (only commits since VPA_BASE_SHALLOW_SINCE, only vertical-pod-autoscaler/), and is
+# kept in WORK between builds; each build resets it to VPA_BASE_COMMIT before copying the Tiny code again.
 set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: tiny/build.sh [image]
+
+Builds the Docker image of the Tiny Autoscalers serverless-recommender, with the compatibility patches, from the
+pinned versions in reproduction/versions.env. Needs git, Go and Docker. The image is named tiny-serverless-recommender:repro
+unless another name is given. WORK=<dir> sets the build directory (default: reproduction/tiny/.build).
+EOF
+}
+case "${1:-}" in -h | --help) usage; exit 0 ;; esac
 
 TINY_DIR=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=../versions.env
@@ -43,4 +54,3 @@ done
 docker build -t "$IMAGE" -f "$VPA/pkg/recommender/Dockerfile" "$VPA/pkg/recommender"
 
 echo "built $IMAGE (VPA base $VPA_BASE_COMMIT + Tiny $TINY_COMMIT + compat patches)"
-echo "RBAC of the VPA base: $VPA/deploy/vpa-rbac.yaml"
