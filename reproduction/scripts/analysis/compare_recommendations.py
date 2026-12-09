@@ -156,7 +156,7 @@ def argument_parser():
     parser = argparse.ArgumentParser(
         description="Compares the k-th recommendation of the baseline (A) with the k-th of VHAPE (B), for every "
                     "workload of a run of suite 1 or 2, and prints how many are equal.")
-    parser.add_argument("--output", required=True, help="output directory written by run_experiment.py")
+    parser.add_argument("--emulation", required=True, help="output directory of run_experiment.py")
     parser.add_argument("--workload-list",
                         help="file with one <namespace>/<deployment> per line; only these workloads are compared")
     parser.add_argument("--hours", type=float, default=HORIZON_S / 3600,
@@ -167,7 +167,7 @@ def argument_parser():
 def main():
     args = argument_parser().parse_args()
     horizon_s = args.hours * 3600
-    print_comparison(args.output, compare(*load_pairs(args.output, args.workload_list, horizon_s)))
+    print_comparison(args.emulation, compare(*load_pairs(args.emulation, args.workload_list, horizon_s)))
 
 
 if __name__ == "__main__":

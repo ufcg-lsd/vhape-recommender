@@ -113,11 +113,13 @@ def main():
     parser = argparse.ArgumentParser(
         description="Prints the mean, P95 and maximum CPU (millicores) and memory (MiB) of each recommender in the two "
                     "scenarios of suite 3, and how much less VHAPE uses than Tiny and the upstream VPA together.")
-    parser.add_argument("--tiny-vpa-output", required=True, help="output directory of the scenario suite3-tiny-vpa")
-    parser.add_argument("--vhape-output", required=True, help="output directory of the scenario suite3-vhape")
+    parser.add_argument("--tiny-vpa-emulation", required=True,
+                        help="output directory of run_experiment.py for the scenario suite3-tiny-vpa")
+    parser.add_argument("--vhape-emulation", required=True,
+                        help="output directory of run_experiment.py for the scenario suite3-vhape")
     args = parser.parse_args()
 
-    tiny_vpa, vhape = read_usage(args.tiny_vpa_output), read_usage(args.vhape_output)
+    tiny_vpa, vhape = read_usage(args.tiny_vpa_emulation), read_usage(args.vhape_emulation)
     for scenario, usage in (("suite3-tiny-vpa", tiny_vpa), ("suite3-vhape", vhape)):
         if set(usage["cpu"]) != EXPECTED[scenario]:
             sys.exit(f"{scenario}: expected the recommenders {sorted(EXPECTED[scenario])}, "

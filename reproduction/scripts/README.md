@@ -85,11 +85,11 @@ is longer, its extra recommendations count as different. This is the comparison 
 table of the paper:
 
 ```bash
-python3 reproduction/scripts/analysis/compare_recommendations.py --output ~/runs/suite1
+python3 reproduction/scripts/analysis/compare_recommendations.py --emulation ~/runs/suite1
 ```
 
 ```bash
-python3 reproduction/scripts/analysis/compare_recommendations.py --output ~/runs/suite2 --workload-list <short-duration list>
+python3 reproduction/scripts/analysis/compare_recommendations.py --emulation ~/runs/suite2 --workload-list <short-duration list>
 ```
 
 ## Comparing the resource usage of suite 3
@@ -99,7 +99,7 @@ For each recommender, it prints the mean, P95 and maximum usage. The last line g
 VHAPE uses in comparison to the original autoscalers.
 
 ```bash
-python3 reproduction/scripts/analysis/compare_usage.py --tiny-vpa-output ~/runs/suite3-tiny-vpa --vhape-output ~/runs/suite3-vhape
+python3 reproduction/scripts/analysis/compare_usage.py --tiny-vpa-emulation ~/runs/suite3-tiny-vpa --vhape-emulation ~/runs/suite3-vhape
 ```
 
 ## Tests
