@@ -11,7 +11,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import yaml
@@ -38,8 +38,21 @@ VPA_TIMEOUT_S = 900
 KLUE_STOP_TIMEOUT_S = 30  # from SIGTERM until Klue is killed
 RELEASE_DELAY_S = 60  # from the release order until both recommenders start
 POLL_S = 2
+PROGRESS_INTERVAL_S = 600  # between two progress lines in the log
 
 log_file = None
+
+
+def trace_duration_s(workload_description):
+    """Seconds Klue takes to replay a trace: the timestamp of the last entry of its workload description."""
+    return workload_description["emulation"][-1]["timestamp"]
+
+
+def progress(elapsed_s, duration_s, start):
+    """A log line saying how far the emulation is; start is the datetime of t0."""
+    end = (start + timedelta(seconds=duration_s)).strftime("%H:%M")
+    return (f"emulation at {elapsed_s // 60:.0f} of {duration_s // 60:.0f} min "
+            f"({100 * elapsed_s / duration_s:.0f}%), ends around {end} UTC")
 
 
 def log(message):
@@ -155,7 +168,6 @@ def create_objects_forever(scenario, sma_list):
             missing = vpa_objects.missing_objects(scenario, deployments_in_cluster, objects_in_cluster, sma_list)
             if missing:
                 apply(*missing)
-                log(f"created {len(missing)} VerticalPodAutoscaler objects")
         except Exception as error:  # the missing objects are created on a later poll
             log(f"creating objects: {error}")
         time.sleep(POLL_S)
@@ -203,6 +215,7 @@ def main():
         parser.error(f"{args.scenario} needs --sma-list")
     sma_list = set(args.sma_list.read_text().split()) if args.sma_list else set()
 
+    duration_s = trace_duration_s(json.loads((args.input / "workload_description.json").read_text()))
     out_dir = args.output.resolve()
     (out_dir / "logs").mkdir(parents=True)
     log_file = open(out_dir / "run.log", "a")
@@ -230,14 +243,24 @@ def main():
         threading.Thread(target=create_objects_forever, args=(args.scenario, sma_list), daemon=True).start()
         if paired_recommenders:
             release(paired_recommenders)
-        log("recommenders ready; waiting for Klue to start the emulation")
+        if emulation_started.is_set():
+            log("recommenders ready")
+        else:
+            log("recommenders ready; waiting for Klue to start the emulation")
 
         while not emulation_started.wait(1):
             if klue.poll() is not None:
                 raise RuntimeError(f"Klue ended before logging '{KLUE_START_LINE}'")
         if paired_recommenders:
             start_collector(out_dir / "collection", kubectl_json, log)
-        klue.wait()
+        start = datetime.fromisoformat((out_dir / "emulation-start.txt").read_text().strip())
+        while klue.poll() is None:
+            elapsed_s = min((datetime.now(timezone.utc) - start).total_seconds(), duration_s)
+            log(progress(elapsed_s, duration_s, start))
+            try:
+                klue.wait(timeout=PROGRESS_INTERVAL_S)
+            except subprocess.TimeoutExpired:
+                pass
     except KeyboardInterrupt:
         log("interrupted; stopping Klue")
     finally:
