@@ -70,7 +70,9 @@ A run lasts as long as the trace. At the end, the output directory holds:
 - `collection/vpa.csv`, the recommendations (suites 1 and 2 only);
 - `klue/`, a copy of Klue's output, with the Prometheus series of the run.
 
-The cluster is kept for inspection. Delete it with `minikube delete` before the next run on the same machine.
+The cluster is kept for inspection. Delete it with `minikube delete` before the next run on the same machine:
+`run_experiment.py` refuses to start while a cluster exists, because what a previous run left in it would change
+the results.
 
 ## Comparing the recommendations of suites 1 and 2
 

@@ -38,6 +38,7 @@ VPA_TIMEOUT_S = 900
 KLUE_STOP_TIMEOUT_S = 30  # from SIGTERM until Klue is killed
 RELEASE_DELAY_S = 60  # from the release order until both recommenders start
 POLL_S = 2
+MINIKUBE_NO_CLUSTER_EXIT = 85  # exit code of "minikube status" when there is no cluster
 PROGRESS_INTERVAL_S = 600  # between two progress lines in the log
 
 log_file = None
@@ -215,6 +216,9 @@ def main():
         parser.error(f"{args.scenario} needs --sma-list")
     sma_list = set(args.sma_list.read_text().split()) if args.sma_list else set()
 
+    if subprocess.run(["minikube", "status"], capture_output=True).returncode != MINIKUBE_NO_CLUSTER_EXIT:
+        sys.exit("a minikube cluster already exists; delete it with 'minikube delete', since what a previous run left "
+                 "in it would change the results")
     duration_s = trace_duration_s(json.loads((args.input / "workload_description.json").read_text()))
     out_dir = args.output.resolve()
     (out_dir / "logs").mkdir(parents=True)
