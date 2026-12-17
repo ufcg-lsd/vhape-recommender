@@ -34,7 +34,54 @@ Each metric is exported twice per container, once per resource, with the followi
 
 Values are in base units: cores for CPU and bytes for memory, the same units used by kube-state-metrics for requests and usage.
 
-Your collector adds its own labels on top of these, such as `job` and `instance`. With annotation-based discovery, the `namespace` of the series is the namespace of the VPA, while the namespace of the recommender Pod usually arrives as `kubernetes_namespace`.
+### Workload policy
+
+`vhape_recommender_workload_policy_info` tells which VhapePolicy each workload uses, as read from the `vhape/policy` annotation of its VPA. It always has the value `1` and has these labels:
+
+| Label | Value |
+|---|---|
+| `namespace` | namespace of the VPA object |
+| `verticalpodautoscaler` | name of the VPA object |
+| `target_api_version`, `target_kind`, `target_name` | the workload referenced by `spec.targetRef` |
+| `policy` | value of the `vhape/policy` annotation |
+
+It is exported for every VPA with the annotation, even before it has a recommendation. VPAs without the annotation have no series.
+
+### Policy spec
+
+The spec of every `VhapePolicy` in the cluster is exported too, including policies that no VPA references. The values are read from the recommender's cache on each scrape, so they follow edits immediately, and the series of a deleted policy disappear.
+
+| Metric | Labels | Value |
+|---|---|---|
+| `vhape_recommender_policy_generation` | `policy` | `metadata.generation` of the policy |
+| `vhape_recommender_policy_manage_hpa` | `policy` | `1` when `spec.manageHpa` is true, `0` otherwise |
+| `vhape_recommender_policy_heuristic_parameter_info` | `policy`, `resource`, `heuristic`, `parameter`, `value` | always `1`; one series per parameter of the resource's `scalingHeuristic` |
+| `vhape_recommender_policy_scaling_rule_parameter_info` | `policy`, `resource`, `rule`, `index`, `parameter`, `value` | always `1`; one series per parameter of a scaling rule, where `index` is its position in `scalingRules` |
+
+`heuristic`, `rule`, `parameter` and `value` are exported exactly as written in the spec, with no conversion. For example, this policy:
+
+```yaml
+spec:
+  resources:
+    memory:
+      scalingHeuristic:
+        percentile-hysteresis:
+          percentile: 0.93
+          slidingWindow: 24h
+      scalingRules:
+        - request-floor:
+            value: "80%"
+```
+
+is exported as:
+
+```
+vhape_recommender_policy_heuristic_parameter_info{policy="default", resource="memory", heuristic="percentile-hysteresis", parameter="percentile", value="0.93"} 1
+vhape_recommender_policy_heuristic_parameter_info{policy="default", resource="memory", heuristic="percentile-hysteresis", parameter="slidingWindow", value="24h"} 1
+vhape_recommender_policy_scaling_rule_parameter_info{policy="default", resource="memory", rule="request-floor", index="0", parameter="value", value="80%"} 1
+```
+
+Since the values are labels, editing a parameter replaces its series with a new one.
 
 ## Configure scraping
 

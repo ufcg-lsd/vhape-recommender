@@ -24,6 +24,7 @@ import (
 	"k8s.io/klog/v2"
 
 	vpaautoscalingv1 "k8s.io/autoscaler/vertical-pod-autoscaler/pkg/apis/autoscaling.k8s.io/v1"
+	vhape_types "k8s.io/autoscaler/vertical-pod-autoscaler/pkg/apis/autoscaling.vhape.io/v1alpha1"
 	vpa_api "k8s.io/autoscaler/vertical-pod-autoscaler/pkg/client/clientset/versioned/typed/autoscaling.k8s.io/v1"
 	"k8s.io/autoscaler/vertical-pod-autoscaler/pkg/recommender/checkpoint"
 	"k8s.io/autoscaler/vertical-pod-autoscaler/pkg/recommender/input"
@@ -186,18 +187,24 @@ func (r *recommender) UpdateVPAs() {
 }
 
 // recordRecommendations exports the recommendation of every VPA, as written to
-// its status. It runs after all workers finish and only touches memory, so the
-// gauges are empty only for the instant between the reset and the new values.
+// its status, and the VhapePolicy each VPA references. It runs after all
+// workers finish and only touches memory, so the gauges are empty only for the
+// instant between the reset and the new values.
 func recordRecommendations(clusterState model.ClusterState) {
 	metrics_recommender.ResetRecommendations()
 
 	vpas := clusterState.VPAs()
 	for _, observedVpa := range clusterState.ObservedVPAs() {
+		ref := vpaRef(observedVpa)
+		// The policy is exported even before the VPA has a recommendation, so a
+		// workload stuck without one can still be traced to its policy.
+		metrics_recommender.RecordWorkloadPolicy(ref, observedVpa.Annotations[vhape_types.VhapePolicyAnnotation])
+
 		vpa, found := vpas[model.VpaID{Namespace: observedVpa.Namespace, VpaName: observedVpa.Name}]
 		if !found {
 			continue
 		}
-		metrics_recommender.RecordRecommendation(vpaRef(observedVpa), vpa.AsStatus().Recommendation)
+		metrics_recommender.RecordRecommendation(ref, vpa.AsStatus().Recommendation)
 	}
 }
 

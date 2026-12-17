@@ -47,7 +47,7 @@ func testRecommendation() *vpa_types.RecommendedPodResources {
 
 func newRecommendationRegistry() *prometheus.Registry {
 	reg := prometheus.NewRegistry()
-	reg.MustRegister(recommendationTarget, recommendationLowerBound, recommendationUpperBound)
+	reg.MustRegister(recommendationTarget, recommendationLowerBound, recommendationUpperBound, workloadPolicyInfo)
 	return reg
 }
 
@@ -86,6 +86,7 @@ func TestRecommendationsAreServedOnMetricsEndpoint(t *testing.T) {
 	ResetRecommendations()
 	reg := newRecommendationRegistry()
 	RecordRecommendation(testVPA, testRecommendation())
+	RecordWorkloadPolicy(testVPA, "default-policy")
 
 	server := httptest.NewServer(promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
 	defer server.Close()
@@ -100,6 +101,7 @@ func TestRecommendationsAreServedOnMetricsEndpoint(t *testing.T) {
 		"vhape_recommender_recommendation_target",
 		"vhape_recommender_recommendation_lowerbound",
 		"vhape_recommender_recommendation_upperbound",
+		"vhape_recommender_workload_policy_info",
 	} {
 		assert.Contains(t, string(body), "\n"+name+"{", "metric %s not served", name)
 	}
@@ -109,6 +111,7 @@ func TestRecommendationMetricNamesFollowPrometheusConventions(t *testing.T) {
 	ResetRecommendations()
 	reg := newRecommendationRegistry()
 	RecordRecommendation(testVPA, testRecommendation())
+	RecordWorkloadPolicy(testVPA, "default-policy")
 
 	families, err := reg.Gather()
 	require.NoError(t, err)
@@ -121,4 +124,27 @@ func TestRecommendationMetricNamesFollowPrometheusConventions(t *testing.T) {
 		messages = append(messages, problem.Metric+": "+problem.Text)
 	}
 	assert.Empty(t, messages, strings.Join(messages, "\n"))
+}
+
+func TestRecordWorkloadPolicyExportsWorkloadAndPolicy(t *testing.T) {
+	ResetRecommendations()
+	RecordWorkloadPolicy(testVPA, "default-policy")
+
+	assert.Equal(t, 1.0, testutil.ToFloat64(workloadPolicyInfo.WithLabelValues(
+		"shop", "api-vpa", "apps/v1", "Deployment", "api", "default-policy",
+	)))
+}
+
+func TestRecordWorkloadPolicyIgnoresEmptyPolicy(t *testing.T) {
+	ResetRecommendations()
+	RecordWorkloadPolicy(testVPA, "")
+
+	assert.Equal(t, 0, testutil.CollectAndCount(workloadPolicyInfo))
+}
+
+func TestResetRecommendationsRemovesWorkloadPolicySeries(t *testing.T) {
+	RecordWorkloadPolicy(testVPA, "default-policy")
+	ResetRecommendations()
+
+	assert.Equal(t, 0, testutil.CollectAndCount(workloadPolicyInfo))
 }

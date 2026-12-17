@@ -296,6 +296,7 @@ func run(ctx context.Context, healthCheck *metrics.HealthCheck, commonFlag *comm
 	// never started, so its cache never syncs and WaitForNamedCacheSync below
 	// would block forever.
 	vhapePolicyLister := vhapePolicyInformer.Lister()
+	metrics_recommender.RegisterPolicyCollector(vhapePolicyLister)
 	controllerFetcher := controllerfetcher.NewControllerFetcher(config, kubeClient, factory, scaleCacheEntryFreshnessTime, scaleCacheEntryLifetime, scaleCacheEntryJitterFactor)
 	podLister, oomObserver := input.NewPodListerAndOOMObserver(ctx, kubeClient, commonFlag.VpaObjectNamespace, stopCh)
 
